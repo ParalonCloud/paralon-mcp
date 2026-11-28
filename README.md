@@ -72,7 +72,15 @@ Use a **dedicated key** for the agent, not your production key.
 
 ### 2. Add it to your MCP client
 
-The client passes your key via the `PARALON_API_KEY` env var — you never edit the server.
+**Hosted (no install):** ParalonCloud runs this server at `https://paraloncloud.com/mcp` (Streamable HTTP). Send your key as `Authorization: Bearer YOUR_API_KEY`. In Claude Code:
+
+```bash
+claude mcp add --transport http paraloncloud https://paraloncloud.com/mcp --header "Authorization: Bearer YOUR_API_KEY"
+```
+
+The hosted server keeps no session and no key: each request carries its key, and it is used only for that request's calls to the ParalonCloud API.
+
+**Local (npm):** the client passes your key via the `PARALON_API_KEY` env var — you never edit the server.
 
 **Claude Desktop** — `claude_desktop_config.json`:
 
@@ -166,6 +174,12 @@ registry. The npm page shows the commit it was built from.
 
 ```bash
 PARALON_API_KEY=prlc_your_key_here node server.js
+```
+
+Hosted mode (what runs at `paraloncloud.com/mcp`): set `MCP_HTTP_PORT`, and the server answers stateless Streamable HTTP on `/mcp` (POST only) with the key from each request's `Authorization` header; `PARALON_API_KEY` is ignored. `/health` answers `{"ok":true}`. It logs no keys and no request bodies.
+
+```bash
+MCP_HTTP_PORT=8095 PARALON_BASE_URL=https://paraloncloud.com/api/v1 node server.js
 ```
 
 ## Links
