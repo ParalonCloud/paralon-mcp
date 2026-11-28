@@ -27,14 +27,26 @@ import {
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import { randomUUID } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
+import http from "node:http";
 
 const BASE_URL = (process.env.PARALON_BASE_URL || "https://paraloncloud.com/api/v1").replace(/\/$/, "");
 const API_KEY = process.env.PARALON_API_KEY || "";
 
+// Hosted mode (MCP_HTTP_PORT set): one process serves many users over
+// Streamable HTTP, each request with its own key in the Authorization header.
+// The key and the caller's address travel with the request through
+// AsyncLocalStorage, so every API call below uses the caller's key, never
+// another user's and never one from the environment.
+const HTTP_PORT = process.env.MCP_HTTP_PORT ? Number(process.env.MCP_HTTP_PORT) : 0;
+const requestContext = new AsyncLocalStorage();
+
 // One thin REST helper. Returns { ok, status, data } — never throws on HTTP
 // errors, so a tool can surface the API's own error message to the agent.
 async function api(method, path, { body, headers } = {}) {
-  if (!API_KEY) {
+  const ctx = requestContext.getStore();
+  const key = HTTP_PORT ? ctx?.key || "" : API_KEY;
+  if (!key) {
     return {
       ok: false,
       status: 0,
@@ -49,7 +61,11 @@ async function api(method, path, { body, headers } = {}) {
     const res = await fetch(`${BASE_URL}${path}`, {
       method,
       headers: {
-        Authorization: `Bearer ${API_KEY}`,
+        Authorization: `Bearer ${key}`,
+        // Hosted mode calls the API on the internal network: pass the
+        // caller's address so the API's per-IP guard (failed keys) counts
+        // each user, not this server.
+        ...(ctx?.clientIP ? { "CF-Connecting-IP": ctx.clientIP } : {}),
         ...(body ? { "Content-Type": "application/json" } : {}),
         ...headers,
       },
@@ -87,11 +103,6 @@ function reply(result, note) {
     isError: !result.ok,
   };
 }
-
-const server = new Server(
-  { name: "paraloncloud", version: "1.6.2" },
-  { capabilities: { tools: {} } }
-);
 
 const TOOLS = [
   {
@@ -403,6 +414,12 @@ for (const t of TOOLS) {
   t.annotations = ANNOTATIONS[t.name];
 }
 
+function createServer() {
+const server = new Server(
+  { name: "paraloncloud", version: "1.7.0" },
+  { capabilities: { tools: {} } }
+);
+
 server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
 
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
@@ -586,9 +603,82 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   }
 });
 
-const transport = new StdioServerTransport();
-await server.connect(transport);
-// Log to stderr only — stdout is the MCP protocol channel.
-console.error(
-  `ParalonCloud MCP server running (base: ${BASE_URL}, key: ${API_KEY ? "set" : "MISSING — set PARALON_API_KEY"})`
-);
+return server;
+}
+
+if (HTTP_PORT) {
+  await serveHTTP(HTTP_PORT);
+} else {
+  const server = createServer();
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+  // Log to stderr only — stdout is the MCP protocol channel.
+  console.error(
+    `ParalonCloud MCP server running (base: ${BASE_URL}, key: ${API_KEY ? "set" : "MISSING — set PARALON_API_KEY"})`
+  );
+}
+
+// Hosted mode: stateless Streamable HTTP. Every POST is a complete exchange
+// with a fresh server and transport, so no session or key outlives it.
+// Nothing is logged about a request but its method and status; never a key.
+async function serveHTTP(port) {
+  const { StreamableHTTPServerTransport } = await import("@modelcontextprotocol/sdk/server/streamableHttp.js");
+  const MAX_BODY = 1024 * 1024;
+  const json = (res, status, obj, extra = {}) => {
+    res.writeHead(status, { "Content-Type": "application/json", ...extra });
+    res.end(JSON.stringify(obj));
+  };
+  const rpcError = (res, status, message, extra) =>
+    json(res, status, { jsonrpc: "2.0", error: { code: -32000, message }, id: null }, extra);
+
+  const httpServer = http.createServer(async (req, res) => {
+    const path = (req.url || "/").split("?")[0].replace(/\/+$/, "") || "/";
+    if (path === "/health") return json(res, 200, { ok: true, version: "1.7.0" });
+    if (path !== "/mcp" && path !== "/") return json(res, 404, { error: "not_found" });
+    if (req.method !== "POST") {
+      // Stateless: no server-to-client stream and no session to end.
+      return rpcError(res, 405, "Method not allowed: this server is stateless, use POST.", { Allow: "POST" });
+    }
+    const auth = req.headers["authorization"] || "";
+    const key = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+    if (!key) {
+      return rpcError(
+        res,
+        401,
+        "Missing API key: send Authorization: Bearer <prlc_ key>. Create a key at https://paraloncloud.com/console (API keys).",
+        { "WWW-Authenticate": 'Bearer realm="paraloncloud"' }
+      );
+    }
+    let size = 0;
+    const chunks = [];
+    for await (const c of req) {
+      size += c.length;
+      if (size > MAX_BODY) return rpcError(res, 413, "Request too large.");
+      chunks.push(c);
+    }
+    let body;
+    try {
+      body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    } catch {
+      return json(res, 400, { jsonrpc: "2.0", error: { code: -32700, message: "Parse error" }, id: null });
+    }
+    const clientIP = String(req.headers["cf-connecting-ip"] || req.headers["x-real-ip"] || "").split(",")[0].trim();
+    await requestContext.run({ key, clientIP }, async () => {
+      const server = createServer();
+      const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+      res.on("close", () => {
+        transport.close();
+        server.close();
+      });
+      try {
+        await server.connect(transport);
+        await transport.handleRequest(req, res, body);
+      } catch (e) {
+        if (!res.headersSent) rpcError(res, 500, "Internal error.");
+        console.error(`mcp: ${req.method} failed: ${e && e.message}`);
+      }
+    });
+  });
+  httpServer.requestTimeout = 120000;
+  httpServer.listen(port, () => console.error(`ParalonCloud MCP server (HTTP) on :${port}, base ${BASE_URL}`));
+}
