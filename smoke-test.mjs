@@ -32,6 +32,11 @@ if (!key) {
   const want = ["list_gpus", "create_rental", "get_rental", "destroy_rental", "list_my_nodes", "get_earnings"];
   const missing = want.filter((n) => !tools.some((t) => t.name === n));
   const rent = tools.find((t) => t.name === "create_rental");
+  const unannotated = tools.filter((t) => !t.annotations?.title || typeof t.annotations.readOnlyHint !== "boolean").map((t) => t.name);
+  if (unannotated.length) {
+    console.error("FAIL: tools without a title or readOnlyHint", unannotated);
+    process.exit(1);
+  }
   if (missing.length || !rent?.inputSchema?.properties?.max_price_per_hour) {
     console.error("FAIL: missing tools", missing, "or create_rental without max_price_per_hour");
     process.exit(1);
