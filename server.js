@@ -89,7 +89,7 @@ function reply(result, note) {
 }
 
 const server = new Server(
-  { name: "paraloncloud", version: "1.6.1" },
+  { name: "paraloncloud", version: "1.6.2" },
   { capabilities: { tools: {} } }
 );
 
@@ -362,6 +362,46 @@ const TOOLS = [
     },
   },
 ];
+
+// MCP tool annotations: a title, and whether a tool only reads, changes
+// something, or undoes something (stops a GPU, deletes a key, takes a spot
+// node back). Clients use them to decide what to confirm; Anthropic's
+// connector directory requires them. None of these tools reach anything but
+// the ParalonCloud API, so openWorldHint is false throughout.
+const READ = { readOnlyHint: true, openWorldHint: false };
+const WRITE = (idempotent) => ({ readOnlyHint: false, destructiveHint: false, idempotentHint: idempotent, openWorldHint: false });
+const UNDO = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false };
+const ANNOTATIONS = {
+  list_gpus: { title: "List rentable GPUs", ...READ },
+  list_templates: { title: "List rental app templates", ...READ },
+  get_balance: { title: "Get credit balance", ...READ },
+  // Spends credits per minute; the price ceiling and the automatic
+  // idempotency key keep a repeat from starting a second GPU, but each call
+  // is a new rental, so it is not idempotent.
+  create_rental: { title: "Rent a GPU (spends credits)", ...WRITE(false) },
+  get_rental: { title: "Get a rental and its connection", ...READ },
+  list_rentals: { title: "List rentals", ...READ },
+  destroy_rental: { title: "Stop a rental (stops billing)", ...UNDO },
+  list_ssh_keys: { title: "List SSH keys", ...READ },
+  add_ssh_key: { title: "Add an SSH key", ...WRITE(false) },
+  delete_ssh_key: { title: "Delete an SSH key", ...UNDO },
+  list_my_nodes: { title: "List my GPU nodes", ...READ },
+  get_my_node: { title: "Get one of my nodes", ...READ },
+  add_node: { title: "Add a GPU node", ...WRITE(false) },
+  get_node_install_command: { title: "Get a node's install command", ...READ },
+  set_node_available: { title: "Put a node on or off the market", ...WRITE(true) },
+  set_node_price: { title: "Set a node's price", ...WRITE(true) },
+  update_node: { title: "Update a node", ...WRITE(true) },
+  reclaim_spot_node: { title: "Take a spot node back (stops its rental)", ...UNDO },
+  get_node_access: { title: "Get who can rent a node", ...READ },
+  // Replaces the whole list: entries left out lose access.
+  set_node_access: { title: "Set who can rent a node", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  get_earnings: { title: "Get provider earnings", ...READ },
+};
+for (const t of TOOLS) {
+  if (!ANNOTATIONS[t.name]) throw new Error(`tool ${t.name} has no annotations`);
+  t.annotations = ANNOTATIONS[t.name];
+}
 
 server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
 
