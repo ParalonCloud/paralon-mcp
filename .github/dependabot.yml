@@ -14,3 +14,10 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
+    # init, analyze and upload-sarif must move together: a workflow whose
+    # codeql-action steps differ in version fails ("Loaded a configuration
+    # file for version X, but running version Y").
+    groups:
+      codeql-action:
+        patterns:
+          - "github/codeql-action*"
