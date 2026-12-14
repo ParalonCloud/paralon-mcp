@@ -112,49 +112,49 @@ const TOOLS = [
   {
     name: "list_gpus",
     description:
-      "List GPU nodes available to rent right now, with price per hour, GPU model, VRAM, CUDA compute capability, and country. Rent by the returned node_id. reserved_for_you: true marks a node its provider keeps for this key's person or organization: such nodes come first and nobody else sees them. Read-only, no cost. For modern LLM work prefer compute_cap >= 8.9 (FP8). spot: true marks a spot node: cheaper (list_price_per_hour is the on-demand price), but its provider can take it back with two minutes' notice, so avoid it for long unattended jobs. restricted_internet: true means the node's own network cannot reach the services in unreachable_services (e.g. GitHub, Hugging Face, PyPI, Docker Hub), so git clone, pip install and model or image downloads fail there; prefer a node where it is false when the job downloads anything (null means not checked yet). ssh: true means create_rental can start it with type 'ssh'. templates lists the apps create_rental can install on that node (e.g. [\"comfyui\"]); see list_templates.",
+      "GPU nodes free to rent now. Each has node_id, gpus (model, vram_mb, compute_cap: the CUDA architecture), price_per_hour in USD for the whole node, list_price_per_hour, country, verified, and: reserved_for_you (a node its provider keeps for this account or its organization; listed first, seen by nobody else), spot (discounted, and its provider can take it back with two minutes' notice), restricted_internet with unreachable_services (the node's network cannot reach services such as GitHub, Hugging Face, PyPI or Docker Hub; null when not checked yet), ssh (can start with SSH access) and templates (the app slugs this node can start with). Read-only, no cost.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
     name: "list_templates",
     description:
-      "List the apps a rental can start with, installed and running and opened in the browser by its own link: today ComfyUI (node-based image and video generation: Flux, SDXL, Wan). Each has a slug for create_rental's template, the version a rental gets (tested and pinned), and what a machine needs (min_vram_gb per GPU, min_disk_gb). Pick a node whose templates in list_gpus contains the slug. Read-only, no cost. Use it when the user wants to generate images or video, or names one of these apps.",
+      "The apps a rental can start with, installed, running and opened in the browser by their own link: ComfyUI (image and video generation), Open WebUI with Ollama (chat with open models), Unsloth Studio (fine-tuning). Each has a slug, the pinned version a rental gets, and what a machine needs (min_vram_gb per GPU, min_disk_gb). Read-only, no cost.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
     name: "get_balance",
     description:
-      "Get the account's credit balance (rentals are billed per minute against it). Read-only, no cost.",
+      "The account's credit balance in USD. Rentals are billed per minute from it. Read-only, no cost.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
     name: "create_rental",
     description:
-      "Start renting a GPU. SPENDS CREDITS (per-minute billing) — confirm with the user before calling. Asynchronous: returns a rental_id with status 'pending'. Provisioning + the secure tunnel take ~20-40 seconds. After creating, call get_rental ONCE to fetch the connection URL — it waits internally for startup and returns when ready, so do NOT poll it in a tight loop. DURATION: the rental is open-ended by default (runs until the user stops it with destroy_rental) — use open-ended as the default. When starting one, briefly tell the user it's open-ended and bills per minute until stopped, and that they can set an 'hours' auto-stop cap instead if they prefer; only pass 'hours' when the user asks for a time limit; it can be moved or removed later with update_rental. When it stops, the files on the machine are deleted. An idempotency key is generated automatically so accidental repeats don't start a second GPU. PRICE: always pass max_price_per_hour = the price_per_hour you read for this node in list_gpus (the price you told the user). If the node now costs more, nothing is started or charged and the error is price_changed with the new price_per_hour: tell the user the new price and only retry with it as the new max_price_per_hour if they agree.",
+      "Starts a rental of one GPU node, billed per minute from the account's credits at the price locked when it starts. Asynchronous: returns a rental_id with status 'pending'; the machine and its secure link are usually ready 20 to 40 seconds later. Without hours the rental runs until it is stopped; with hours it stops itself after that many hours and the files on the machine are deleted then. With max_price_per_hour, a node that now costs more is refused with price_changed and the new price, and nothing is started or charged. Each call carries a new idempotency key, so a retried request does not start a second machine.",
     inputSchema: {
       type: "object",
       properties: {
-        node_id: { type: "string", description: "Node UUID from list_gpus." },
+        node_id: { type: "string", description: "The node_id of a free GPU node." },
         type: {
           type: "string",
           enum: ["jupyter", "ssh"],
-          description: "How to reach the machine. 'jupyter' (default): JupyterLab in the browser, get_rental returns a URL with its token. 'ssh': a root shell over SSH, for running commands, scp/rsync and VS Code Remote-SSH; only on a node where list_gpus says ssh: true, and it needs an SSH public key saved first (list_ssh_keys / add_ssh_key), since every saved key is installed on the machine. Prefer 'ssh' when you will run commands on the machine yourself.",
+          description: "How the machine is reached. 'jupyter' (default): JupyterLab in the browser, by a link with its token. 'ssh': a root shell over SSH (commands, file copies, VS Code Remote-SSH); only on a node with ssh: true, and only when the account has an SSH public key saved, since every saved key is installed on the machine.",
         },
         hours: {
           type: "integer",
           minimum: 1,
           maximum: 720,
-          description: "Optional auto-stop cap: the rental stops itself after this many whole hours. Omit (the default) for an open-ended rental that runs until stopped with destroy_rental.",
+          description: "Optional auto-stop: the rental stops itself after this many whole hours, and its files are deleted then. Without it, the rental runs until it is stopped.",
         },
         template: {
           type: "string",
-          description: "Optional app to install and start on the machine, by slug from list_templates (e.g. 'comfyui'). Only on a node whose templates in list_gpus contains it. The rental is still JupyterLab or SSH as type says, at the same price; the app comes up a minute or two after the machine answers, and get_rental then returns connection.app_url (its own link with a token). It starts empty: the user downloads models from inside the app.",
+          description: "Optional app slug (e.g. 'comfyui') to install and start on the machine; only on a node whose templates contain it. Same price; the app comes up a minute or two after the machine and has its own link with a token. It starts with no models.",
         },
         name: { type: "string", description: "Optional label for the rental." },
         max_price_per_hour: {
           type: "number",
           exclusiveMinimum: 0,
-          description: "The highest price per hour (USD) to rent at: the price_per_hour list_gpus gave for this node. If the node costs more when the rental starts, it is refused with price_changed and nothing is started or charged.",
+          description: "The highest price per hour (USD) to rent at. If the node costs more when the rental starts, it is refused with price_changed and nothing is started or charged.",
         },
       },
       required: ["node_id"],
@@ -164,7 +164,7 @@ const TOOLS = [
   {
     name: "get_rental",
     description:
-      "Get one rental's status and connection details: for a JupyterLab rental connection.access_url (URL with its token), for an SSH rental connection.ssh_command (run it from the computer holding the private key; it needs cloudflared installed, and -i <private key> when the key is not in ~/.ssh). A rental started with a template also has app (name, version, state installing / starting / ready / failed, step) and, once the app answers, connection.app_url: the link that opens it, with its token; treat it like a password. state failed means the app did not start while the machine runs and bills: say so and offer to stop it. After create_rental, call this to get the URL. It WAITS internally (up to ~24s) for the rental to finish coming up and returns as soon as it's ready — so you usually only need ONE call, at most two. Do NOT call it repeatedly in a tight loop. Provisioning plus the secure tunnel take ~20-40 seconds total; the URL is ready when connection_pending is false. Read-only.",
+      "One rental: status, price, expires_at (its auto-stop, or null), and connection details. For JupyterLab, connection.access_url (a link with its token); for SSH, connection.ssh_command (it connects through Cloudflare, so the computer holding the private key needs Cloudflare's tunnel client). With an app, app.state (installing, starting, ready or failed) and, once ready, connection.app_url (a link with its token). Links with a token work for whoever has them. While a new rental is still starting, this waits up to about 24 seconds and returns as soon as it is ready; connection_pending is false once the link works. Read-only.",
     inputSchema: {
       type: "object",
       properties: { rental_id: { type: "string" } },
@@ -175,11 +175,11 @@ const TOOLS = [
   {
     name: "list_rentals",
     description:
-      "List the account's rentals. By default only active ones (what's running and billing). Pass status='all' for full history. Read-only.",
+      "The account's rentals: active ones by default (running and billing), or all of them with status 'all'. Read-only.",
     inputSchema: {
       type: "object",
       properties: {
-        status: { type: "string", enum: ["active", "all"], description: "Default: active." },
+        status: { type: "string", enum: ["active", "all"], description: "'active' (default) or 'all'." },
       },
       additionalProperties: false,
     },
@@ -187,7 +187,7 @@ const TOOLS = [
   {
     name: "update_rental",
     description:
-      "Change a running rental's auto-stop or name. hours: whole hours FROM NOW (1-720) for a new auto-stop, earlier or later than before; null removes the auto-stop so it runs until destroy_rental. When a rental reaches its auto-stop it is stopped and its files are deleted, so offer this when the user's work will outlast the auto-stop (get_rental shows expires_at). A new auto-stop needs a balance that covers the rental until then (insufficient_credits otherwise); removing one spends nothing by itself but the rental keeps billing per minute until stopped, so say so. A free trial rental keeps its length (fixed_length). name: a new label, empty string to clear it. Send at least one of the two.",
+      "Changes a running rental's auto-stop or name. hours: a new auto-stop that many whole hours from now (1 to 720), earlier or later than before; null removes the auto-stop, and the rental then runs and bills until it is stopped. When a rental reaches its auto-stop it is stopped and its files are deleted. A new auto-stop needs a balance that covers the rental until then (insufficient_credits otherwise). A free trial rental keeps its length (fixed_length). name: a new label; an empty string clears it.",
     inputSchema: {
       type: "object",
       properties: {
@@ -196,9 +196,9 @@ const TOOLS = [
           type: ["integer", "null"],
           minimum: 1,
           maximum: 720,
-          description: "Whole hours from now for the auto-stop, or null to remove it. Omit to leave the auto-stop as it is.",
+          description: "Whole hours from now for the auto-stop, or null to remove it. Leave out to keep the auto-stop as it is.",
         },
-        name: { type: "string", description: "A new label for the rental; empty string clears it. Omit to leave it." },
+        name: { type: "string", description: "A new label; an empty string clears it. Leave out to keep it." },
       },
       required: ["rental_id"],
       additionalProperties: false,
@@ -207,7 +207,7 @@ const TOOLS = [
   {
     name: "destroy_rental",
     description:
-      "Stop a rental — stops the GPU and STOPS BILLING. This is the money brake; safe to call twice. Confirm with the user unless they clearly asked to stop it.",
+      "Stops a rental and its billing. The machine and its files are deleted. Stopping a rental that is already stopped changes nothing.",
     inputSchema: {
       type: "object",
       properties: { rental_id: { type: "string" } },
@@ -219,18 +219,18 @@ const TOOLS = [
   {
     name: "list_ssh_keys",
     description:
-      "List the SSH public keys saved for this API key's person: every one of them is installed on each SSH rental they start. Read-only, no cost.",
+      "The SSH public keys saved for this account's person. Each SSH rental they start installs all of them. Read-only, no cost.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
     name: "add_ssh_key",
     description:
-      "Save an SSH public key so SSH rentals accept it (the key also shows on the account's SSH keys page). Pass the PUBLIC key line, e.g. the contents of ~/.ssh/id_ed25519.pub; never a private key. To make one: ssh-keygen -t ed25519 -N '' -f ~/.ssh/paralon_ed25519, then add the .pub file's line and connect with -i ~/.ssh/paralon_ed25519. A key added after a rental started is not on that rental. No cost.",
+      "Saves an SSH public key, so SSH rentals accept it (it also shows on the account's SSH keys page). Takes the one line of a public key file; a private key is refused. A key added after a rental started is not on that rental. No cost.",
     inputSchema: {
       type: "object",
       properties: {
-        public_key: { type: "string", description: "One OpenSSH public key line: 'ssh-ed25519 AAAA… comment' (ed25519, ecdsa or rsa ≥2048)." },
-        name: { type: "string", description: "Optional label, e.g. 'laptop' or 'claude-agent'. Defaults to the key's comment." },
+        public_key: { type: "string", description: "One OpenSSH public key line: 'ssh-ed25519 AAAA… comment' (ed25519, ecdsa, or rsa of 2048 bits or more)." },
+        name: { type: "string", description: "Optional label, e.g. 'laptop'. Defaults to the key's comment." },
       },
       required: ["public_key"],
       additionalProperties: false,
@@ -239,7 +239,7 @@ const TOOLS = [
   {
     name: "delete_ssh_key",
     description:
-      "Delete a saved SSH public key by its id (from list_ssh_keys). New SSH rentals no longer accept it; a rental already running keeps it until it stops. Confirm with the user unless they asked for it.",
+      "Deletes a saved SSH public key by its id. New SSH rentals no longer accept it; a rental already running keeps it until it stops.",
     inputSchema: {
       type: "object",
       properties: { key_id: { type: "string" } },
@@ -252,15 +252,15 @@ const TOOLS = [
   {
     name: "list_my_nodes",
     description:
-      "PROVIDER: list the GPU nodes this account provides (needs a key with the 'nodes' scope). For each node: state (available, rented, paused, not_verified, not_ready, offline), GPUs and VRAM, price (default, allowed min/max, custom, what a renter pays), verification, reputation, the current rental (never the renter), and live metrics from the last minute: per-GPU load %, temperature °C, power W and VRAM, plus host CPU and memory. Read-only.",
+      "For GPU providers: the GPU nodes this account provides (needs the nodes permission). For each: state (available, rented, paused, not_verified, not_ready, offline), GPUs and VRAM, price (default, allowed min and max, custom, what a renter pays), verification, reputation, the current rental (never the renter), and live metrics from the last minute: per-GPU load %, temperature °C, power W and VRAM, plus host CPU and memory. Read-only.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
     name: "get_my_node",
-    description: "PROVIDER: one of the account's nodes, same fields as list_my_nodes (state, price, rental, live GPU metrics). Read-only.",
+    description: "For GPU providers: one of the account's nodes, with the same fields as the node list. Read-only.",
     inputSchema: {
       type: "object",
-      properties: { node_id: { type: "string", description: "Node UUID from list_my_nodes." } },
+      properties: { node_id: { type: "string", description: "The node's id." } },
       required: ["node_id"],
       additionalProperties: false,
     },
@@ -268,13 +268,13 @@ const TOOLS = [
   {
     name: "add_node",
     description:
-      "PROVIDER: add a new node to the account and get the docker command that installs the agent on the machine. Confirm the name and type with the user first. The returned command contains the node's secret token: show it only to the user, never paste it anywhere public. The node comes online once the command runs on the machine, then goes through the GPU check. At most 20 nodes an hour per key.",
+      "For GPU providers: adds a node to the account and returns the install command for the machine. The command contains the node's secret token. The node comes online once the command has run on the machine, then goes through the GPU check. At most 20 new nodes an hour per key.",
     inputSchema: {
       type: "object",
       properties: {
         name: { type: "string", description: "A label for the node, up to 100 characters." },
-        type: { type: "string", enum: ["gpu", "cpu", "mac"], description: "Default gpu." },
-        os: { type: "string", enum: ["linux", "windows"], description: "Operating system of the machine. Default linux." },
+        type: { type: "string", enum: ["gpu", "cpu", "mac"], description: "'gpu' (default), 'cpu' or 'mac'." },
+        os: { type: "string", enum: ["linux", "windows"], description: "Operating system of the machine: 'linux' (default) or 'windows'." },
         available: { type: "boolean", description: "On the market as soon as it is ready. Default true." },
         spot: { type: "boolean", description: "A spot node: discounted and reclaimable (GPU only). Default false." },
       },
@@ -285,7 +285,7 @@ const TOOLS = [
   {
     name: "get_node_install_command",
     description:
-      "PROVIDER: the docker command that installs the agent for an existing node (to reinstall or move it). It contains the node's secret token: show it only to the user. Read-only.",
+      "For GPU providers: the install command for an existing node, to reinstall it or move it to another machine. It contains the node's secret token. Read-only.",
     inputSchema: {
       type: "object",
       properties: { node_id: { type: "string" } },
@@ -296,7 +296,7 @@ const TOOLS = [
   {
     name: "set_node_available",
     description:
-      "PROVIDER: take a node off the market (available=false) or put it back (available=true). Off stops new rentals at once; a rental already running goes on to its end. Use it when the owner needs the machine or it is rented on another marketplace. Confirm with the user unless they asked for exactly this.",
+      "For GPU providers: takes a node off the market (available false) or puts it back (available true). Off stops new rentals at once; a rental already running goes on to its end.",
     inputSchema: {
       type: "object",
       properties: {
@@ -310,7 +310,7 @@ const TOOLS = [
   {
     name: "set_node_price",
     description:
-      "PROVIDER: set a node's price in US dollars per hour for the whole node (what the renter pays; the provider gets it minus the platform fee), or null to go back to the platform default. Must be within the node's price.min and price.max (50% to 300% of the default; see get_my_node). A rental already running keeps its price. Not possible on a spot node. Confirm the new price with the user first.",
+      "For GPU providers: sets a node's price in USD per hour for the whole node (what the renter pays; the provider receives it minus the platform fee), or null for the platform default. It must be within the node's price.min and price.max (50% to 300% of the default). A running rental keeps its price. Not available on a spot node.",
     inputSchema: {
       type: "object",
       properties: {
@@ -324,7 +324,7 @@ const TOOLS = [
   {
     name: "update_node",
     description:
-      "PROVIDER: change several things on a node at once: name, spot (true/false; refused while the node is rented, and turning spot on clears a custom price), available, price_per_hour (USD per hour or null). Send only what changes. Confirm changes with the user first.",
+      "For GPU providers: changes several things on a node at once: name, spot (refused while the node is rented; turning spot on clears a custom price), available, price_per_hour (USD per hour, or null for the default). Only the fields sent change.",
     inputSchema: {
       type: "object",
       properties: {
@@ -341,7 +341,7 @@ const TOOLS = [
   {
     name: "reclaim_spot_node",
     description:
-      "PROVIDER: take a spot node back for the owner's own use (\"In use\"): rentals and inference go off, and a spot rental running on it STOPS TWO MINUTES LATER (the renter is told). Only for spot nodes. Always confirm with the user first. Put the node back afterwards with set_node_available(true).",
+      "For GPU providers: takes a spot node back for the owner's own use. Rentals and other work go off it; a spot rental running on it stops two minutes later, and its renter is told. Spot nodes only. The node stays off the market until it is put back.",
     inputSchema: {
       type: "object",
       properties: { node_id: { type: "string" } },
@@ -352,7 +352,7 @@ const TOOLS = [
   {
     name: "get_node_access",
     description:
-      "PROVIDER: who can rent a node. An empty list (private: false) means everyone; otherwise only the people (email), email domains and organizations listed see the node and can rent it. Read-only.",
+      "For GPU providers: who can rent a node. An empty list (private: false) means everyone; otherwise only the people (email), email domains and organizations listed see the node and can rent it. Read-only.",
     inputSchema: {
       type: "object",
       properties: { node_id: { type: "string" } },
@@ -363,7 +363,7 @@ const TOOLS = [
   {
     name: "set_node_access",
     description:
-      "PROVIDER: set who can rent a node, replacing the whole list. Each entry is {kind: \"email\", value: \"ana@company.com\"}, {kind: \"domain\", value: \"company.com\"} or {kind: \"org\", value: \"<organization name or ID>\"}. A non-empty list makes the node PRIVATE: only those renters see it and can rent it, and ParalonCloud places no inference or other work on it, so it earns from their rentals only. [] opens it to everyone again. Call get_node_access first to keep existing entries. Always confirm with the user first. People and organizations added are told by email.",
+      "For GPU providers: sets who can rent a node, replacing the whole list. Each entry is {kind: \"email\", value: \"ana@company.com\"}, {kind: \"domain\", value: \"company.com\"} or {kind: \"org\", value: \"<organization name or ID>\"}. A non-empty list makes the node private: only those listed see it and can rent it, and ParalonCloud places no other work on it, so it earns from their rentals only. An empty list opens it to everyone again. People and organizations added are told by email.",
     inputSchema: {
       type: "object",
       properties: {
@@ -389,7 +389,7 @@ const TOOLS = [
   {
     name: "get_earnings",
     description:
-      "PROVIDER: the account's earnings in USD by UTC day for the last `days` days (default 30, max 366): rentals per node and inference for the account, after the platform fee; the total; the balance that can be withdrawn now; and what rentals still running have billed so far. Payouts themselves are not available through the API. Read-only.",
+      "For GPU providers: the account's earnings in USD by UTC day for the last days days (default 30, max 366): rentals per node and inference, after the platform fee; the total; the balance that can be withdrawn now; and what running rentals have billed so far. Payouts are not available here. Read-only.",
     inputSchema: {
       type: "object",
       properties: { days: { type: "integer", minimum: 1, maximum: 366 } },
@@ -443,7 +443,7 @@ for (const t of TOOLS) {
 
 function createServer() {
 const server = new Server(
-  { name: "paraloncloud", version: "1.9.0" },
+  { name: "paraloncloud", version: "1.10.0" },
   { capabilities: { tools: {} } }
 );
 
@@ -464,7 +464,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
     case "create_rental": {
       if (!args.node_id) {
-        return reply({ ok: false, data: { error: "invalid_request", message: "node_id is required (see list_gpus)." } });
+        return reply({ ok: false, data: { error: "invalid_request", message: "node_id is required." } });
       }
       const body = { node_id: args.node_id, type: args.type || "jupyter" };
       if (args.hours != null) body.hours = args.hours;
@@ -479,12 +479,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         result,
         result.ok
           ? (body.template
-              ? `Rental is provisioning with ${body.template}. Call get_rental with this rental_id: the machine answers first, the app a minute or two later; connection.app_url is its link.`
+              ? `The rental is starting with ${body.template}: the machine is usually ready in 20 to 40 seconds, the app a minute or two later. Its link appears in the rental's connection.app_url.`
               : body.type === "ssh"
-              ? "Rental is provisioning. Call get_rental with this rental_id until status is 'running' to get the SSH command."
-              : "Rental is provisioning. Call get_rental with this rental_id until status is 'running' to get the connection URL.")
+              ? "The rental is starting: usually ready in 20 to 40 seconds. The SSH command appears in the rental's connection.ssh_command."
+              : "The rental is starting: usually ready in 20 to 40 seconds. The JupyterLab link appears in the rental's connection.access_url.")
           : result.data && result.data.error === "price_changed"
-          ? `Not rented: the price changed to $${result.data.price_per_hour}/h (the ceiling was $${body.max_price_per_hour}/h). Nothing was started or charged. Tell the user the new price; retry with max_price_per_hour ${result.data.price_per_hour} only if they agree.`
+          ? `Not rented: the price changed to $${result.data.price_per_hour}/h (the ceiling was $${body.max_price_per_hour}/h). Nothing was started or charged.`
           : undefined
       );
     }
@@ -532,7 +532,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           ? (result.data && result.data.expires_at
               ? `The rental now stops at ${result.data.expires_at} (UTC) and its files are deleted then.`
               : "hours" in body
-              ? "The rental has no auto-stop now: it runs and bills per minute until destroy_rental."
+              ? "The rental has no auto-stop now: it runs and bills per minute until it is stopped."
               : undefined)
           : undefined
       );
@@ -553,7 +553,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         return reply({ ok: false, data: { error: "invalid_request", message: "public_key is required: the line of a .pub file." } });
       }
       if (/PRIVATE KEY/.test(args.public_key)) {
-        return reply({ ok: false, data: { error: "invalid_request", message: "That is a private key. Never send it; pass the public key (the .pub file)." } });
+        return reply({ ok: false, data: { error: "invalid_request", message: "That is a private key: only a public key (the one line of a .pub file) is accepted." } });
       }
       const body = { public_key: args.public_key };
       if (args.name) body.name = args.name;
@@ -562,7 +562,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
     case "delete_ssh_key": {
       if (!args.key_id) {
-        return reply({ ok: false, data: { error: "invalid_request", message: "key_id is required (see list_ssh_keys)." } });
+        return reply({ ok: false, data: { error: "invalid_request", message: "key_id is required." } });
       }
       return reply(await api("DELETE", `/ssh-keys/${encodeURIComponent(args.key_id)}`));
     }
@@ -575,7 +575,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     case "get_node_install_command":
     case "reclaim_spot_node": {
       if (!args.node_id) {
-        return reply({ ok: false, data: { error: "invalid_request", message: "node_id is required (see list_my_nodes)." } });
+        return reply({ ok: false, data: { error: "invalid_request", message: "node_id is required." } });
       }
       const id = encodeURIComponent(args.node_id);
       if (name === "get_my_node") return reply(await api("GET", `/nodes/${id}`));
@@ -583,7 +583,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       const result = await api("POST", `/nodes/${id}/reclaim`);
       return reply(
         result,
-        result.ok ? "The node is in use: no new rentals or inference. Put it back with set_node_available(available=true)." : undefined
+        result.ok ? "The node is in use: no new rentals or inference until it is put back on the market." : undefined
       );
     }
 
@@ -597,7 +597,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       return reply(
         result,
         result.ok
-          ? "Node added. Give the user docker_command to run on the machine (it holds the node's secret token). The node shows online once it runs, then goes through the GPU check."
+          ? "Node added. docker_command installs it on the machine and holds the node's secret token. The node shows online once it has run, then goes through the GPU check."
           : undefined
       );
     }
@@ -606,7 +606,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     case "set_node_price":
     case "update_node": {
       if (!args.node_id) {
-        return reply({ ok: false, data: { error: "invalid_request", message: "node_id is required (see list_my_nodes)." } });
+        return reply({ ok: false, data: { error: "invalid_request", message: "node_id is required." } });
       }
       const body = {};
       for (const k of ["name", "spot", "available", "price_per_hour"]) if (args[k] !== undefined) body[k] = args[k];
@@ -625,7 +625,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     case "get_node_access":
     case "set_node_access": {
       if (!args.node_id) {
-        return reply({ ok: false, data: { error: "invalid_request", message: "node_id is required (see list_my_nodes)." } });
+        return reply({ ok: false, data: { error: "invalid_request", message: "node_id is required." } });
       }
       const path = `/nodes/${encodeURIComponent(args.node_id)}/access`;
       if (name === "get_node_access") return reply(await api("GET", path));
@@ -683,7 +683,7 @@ async function serveHTTP(port) {
 
   const httpServer = http.createServer(async (req, res) => {
     const path = (req.url || "/").split("?")[0].replace(/\/+$/, "") || "/";
-    if (path === "/health") return json(res, 200, { ok: true, version: "1.9.0" });
+    if (path === "/health") return json(res, 200, { ok: true, version: "1.10.0" });
     if (path !== "/mcp" && path !== "/") return json(res, 404, { error: "not_found" });
     if (req.method !== "POST") {
       // Stateless: no server-to-client stream and no session to end.
