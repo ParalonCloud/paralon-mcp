@@ -79,6 +79,8 @@ Use a **dedicated key** for the agent, not your production key.
 claude mcp add --transport http paraloncloud https://paraloncloud.com/mcp --header "Authorization: Bearer YOUR_API_KEY"
 ```
 
+Clients that sign in with OAuth (claude.ai, ChatGPT) need no key: add `https://paraloncloud.com/mcp` and they send you to paraloncloud.com to approve the connection, which makes a key for that app (Console → API keys shows it as "Connected app"; revoke it there to disconnect).
+
 The hosted server keeps no session and no key: each request carries its key, and it is used only for that request's calls to the ParalonCloud API.
 
 **Local (npm):** the client passes your key via the `PARALON_API_KEY` env var — you never edit the server.
