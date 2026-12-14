@@ -126,7 +126,7 @@ const TOOLS = [
   {
     name: "create_rental",
     description:
-      "Start renting a GPU. SPENDS CREDITS (per-minute billing) — confirm with the user before calling. Asynchronous: returns a rental_id with status 'pending'. Provisioning + the secure tunnel take ~20-40 seconds. After creating, call get_rental ONCE to fetch the connection URL — it waits internally for startup and returns when ready, so do NOT poll it in a tight loop. DURATION: the rental is open-ended by default (runs until the user stops it with destroy_rental) — use open-ended as the default. When starting one, briefly tell the user it's open-ended and bills per minute until stopped, and that they can set an 'hours' auto-stop cap instead if they prefer; only pass 'hours' when the user asks for a time limit. An idempotency key is generated automatically so accidental repeats don't start a second GPU. PRICE: always pass max_price_per_hour = the price_per_hour you read for this node in list_gpus (the price you told the user). If the node now costs more, nothing is started or charged and the error is price_changed with the new price_per_hour: tell the user the new price and only retry with it as the new max_price_per_hour if they agree.",
+      "Start renting a GPU. SPENDS CREDITS (per-minute billing) — confirm with the user before calling. Asynchronous: returns a rental_id with status 'pending'. Provisioning + the secure tunnel take ~20-40 seconds. After creating, call get_rental ONCE to fetch the connection URL — it waits internally for startup and returns when ready, so do NOT poll it in a tight loop. DURATION: the rental is open-ended by default (runs until the user stops it with destroy_rental) — use open-ended as the default. When starting one, briefly tell the user it's open-ended and bills per minute until stopped, and that they can set an 'hours' auto-stop cap instead if they prefer; only pass 'hours' when the user asks for a time limit; it can be moved or removed later with update_rental. When it stops, the files on the machine are deleted. An idempotency key is generated automatically so accidental repeats don't start a second GPU. PRICE: always pass max_price_per_hour = the price_per_hour you read for this node in list_gpus (the price you told the user). If the node now costs more, nothing is started or charged and the error is price_changed with the new price_per_hour: tell the user the new price and only retry with it as the new max_price_per_hour if they agree.",
     inputSchema: {
       type: "object",
       properties: {
@@ -177,6 +177,26 @@ const TOOLS = [
       properties: {
         status: { type: "string", enum: ["active", "all"], description: "Default: active." },
       },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "update_rental",
+    description:
+      "Change a running rental's auto-stop or name. hours: whole hours FROM NOW (1-720) for a new auto-stop, earlier or later than before; null removes the auto-stop so it runs until destroy_rental. When a rental reaches its auto-stop it is stopped and its files are deleted, so offer this when the user's work will outlast the auto-stop (get_rental shows expires_at). A new auto-stop needs a balance that covers the rental until then (insufficient_credits otherwise); removing one spends nothing by itself but the rental keeps billing per minute until stopped, so say so. A free trial rental keeps its length (fixed_length). name: a new label, empty string to clear it. Send at least one of the two.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        rental_id: { type: "string" },
+        hours: {
+          type: ["integer", "null"],
+          minimum: 1,
+          maximum: 720,
+          description: "Whole hours from now for the auto-stop, or null to remove it. Omit to leave the auto-stop as it is.",
+        },
+        name: { type: "string", description: "A new label for the rental; empty string clears it. Omit to leave it." },
+      },
+      required: ["rental_id"],
       additionalProperties: false,
     },
   },
@@ -392,6 +412,9 @@ const ANNOTATIONS = {
   create_rental: { title: "Rent a GPU (spends credits)", ...WRITE(false) },
   get_rental: { title: "Get a rental and its connection", ...READ },
   list_rentals: { title: "List rentals", ...READ },
+  // Sets the auto-stop to a time from now: the same call twice gives two
+  // slightly different times, so not idempotent.
+  update_rental: { title: "Change a rental's auto-stop or name", ...WRITE(false) },
   destroy_rental: { title: "Stop a rental (stops billing)", ...UNDO },
   list_ssh_keys: { title: "List SSH keys", ...READ },
   add_ssh_key: { title: "Add an SSH key", ...WRITE(false) },
@@ -416,7 +439,7 @@ for (const t of TOOLS) {
 
 function createServer() {
 const server = new Server(
-  { name: "paraloncloud", version: "1.7.0" },
+  { name: "paraloncloud", version: "1.8.0" },
   { capabilities: { tools: {} } }
 );
 
@@ -486,6 +509,29 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     case "list_rentals": {
       const q = args.status === "all" ? "?status=all" : "";
       return reply(await api("GET", `/rentals${q}`));
+    }
+
+    case "update_rental": {
+      if (!args.rental_id) {
+        return reply({ ok: false, data: { error: "invalid_request", message: "rental_id is required." } });
+      }
+      const body = {};
+      if (args.hours !== undefined) body.hours = args.hours;
+      if (args.name !== undefined) body.name = args.name;
+      if (!Object.keys(body).length) {
+        return reply({ ok: false, data: { error: "invalid_request", message: "Send hours (whole hours from now, or null to remove the auto-stop) and/or name." } });
+      }
+      const result = await api("PATCH", `/rentals/${encodeURIComponent(args.rental_id)}`, { body });
+      return reply(
+        result,
+        result.ok
+          ? (result.data && result.data.expires_at
+              ? `The rental now stops at ${result.data.expires_at} (UTC) and its files are deleted then.`
+              : "hours" in body
+              ? "The rental has no auto-stop now: it runs and bills per minute until destroy_rental."
+              : undefined)
+          : undefined
+      );
     }
 
     case "destroy_rental": {
@@ -633,7 +679,7 @@ async function serveHTTP(port) {
 
   const httpServer = http.createServer(async (req, res) => {
     const path = (req.url || "/").split("?")[0].replace(/\/+$/, "") || "/";
-    if (path === "/health") return json(res, 200, { ok: true, version: "1.7.0" });
+    if (path === "/health") return json(res, 200, { ok: true, version: "1.8.0" });
     if (path !== "/mcp" && path !== "/") return json(res, 404, { error: "not_found" });
     if (req.method !== "POST") {
       // Stateless: no server-to-client stream and no session to end.
