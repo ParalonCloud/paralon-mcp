@@ -43,6 +43,10 @@ const requestContext = new AsyncLocalStorage();
 
 // One thin REST helper. Returns { ok, status, data } — never throws on HTTP
 // errors, so a tool can surface the API's own error message to the agent.
+// Where an OAuth client learns how to sign in to this server (hosted mode).
+const RESOURCE_METADATA =
+  process.env.PARALON_RESOURCE_METADATA || "https://paraloncloud.com/.well-known/oauth-protected-resource/mcp";
+
 async function api(method, path, { body, headers } = {}) {
   const ctx = requestContext.getStore();
   const key = HTTP_PORT ? ctx?.key || "" : API_KEY;
@@ -439,7 +443,7 @@ for (const t of TOOLS) {
 
 function createServer() {
 const server = new Server(
-  { name: "paraloncloud", version: "1.8.0" },
+  { name: "paraloncloud", version: "1.9.0" },
   { capabilities: { tools: {} } }
 );
 
@@ -679,7 +683,7 @@ async function serveHTTP(port) {
 
   const httpServer = http.createServer(async (req, res) => {
     const path = (req.url || "/").split("?")[0].replace(/\/+$/, "") || "/";
-    if (path === "/health") return json(res, 200, { ok: true, version: "1.8.0" });
+    if (path === "/health") return json(res, 200, { ok: true, version: "1.9.0" });
     if (path !== "/mcp" && path !== "/") return json(res, 404, { error: "not_found" });
     if (req.method !== "POST") {
       // Stateless: no server-to-client stream and no session to end.
@@ -691,8 +695,11 @@ async function serveHTTP(port) {
       return rpcError(
         res,
         401,
-        "Missing API key: send Authorization: Bearer <prlc_ key>. Create a key at https://paraloncloud.com/console (API keys).",
-        { "WWW-Authenticate": 'Bearer realm="paraloncloud"' }
+        "Missing API key: connect with OAuth, or send Authorization: Bearer <prlc_ key>. Create a key at https://paraloncloud.com/console (API keys).",
+        // resource_metadata tells an OAuth-capable client (Claude, ChatGPT)
+        // where to sign the person in (RFC 9728); a client that only knows
+        // API keys ignores it.
+        { "WWW-Authenticate": `Bearer realm="paraloncloud", resource_metadata="${RESOURCE_METADATA}"` }
       );
     }
     let size = 0;
