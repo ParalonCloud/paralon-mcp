@@ -29,7 +29,7 @@ console.log("TOOLS:", tools.map((t) => t.name).join(", "));
 // Without a key (CI): the server starts and lists its tools, and the tools a
 // release must carry are there. Nothing reaches the API.
 if (!key) {
-  const want = ["list_gpus", "create_rental", "get_rental", "destroy_rental", "list_my_nodes", "get_earnings"];
+  const want = ["list_gpus", "create_rental", "get_rental", "update_rental", "destroy_rental", "list_my_nodes", "get_earnings"];
   const missing = want.filter((n) => !tools.some((t) => t.name === n));
   const rent = tools.find((t) => t.name === "create_rental");
   const unannotated = tools.filter((t) => !t.annotations?.title || typeof t.annotations.readOnlyHint !== "boolean").map((t) => t.name);

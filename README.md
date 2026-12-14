@@ -31,6 +31,7 @@ using natural language.
 | `create_rental` | Start a rental with JupyterLab or SSH (`type: "ssh"`), optionally with an app installed (`template: "comfyui"`, `"openwebui"` or `"unsloth"`; an app with its own sign-in returns it in `app.login`) (async → poll) | **spends credits** |
 | `get_rental` | Status + the JupyterLab URL or the SSH command once running, and an app's link (`connection.app_url`) | free |
 | `list_rentals` | Your active rentals (`status: "all"` for history) | free |
+| `update_rental` | Move or remove a running rental's auto-stop (`hours` from now, or `null`), or rename it | — |
 | `destroy_rental` | Stop a rental and stop billing | — |
 | `list_ssh_keys` | The SSH public keys an SSH rental installs | free |
 | `add_ssh_key` | Save an SSH public key (the `.pub` line, never the private key) | free |
