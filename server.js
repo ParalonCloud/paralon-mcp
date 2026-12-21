@@ -401,9 +401,13 @@ const TOOLS = [
 // MCP tool annotations: a title, and whether a tool only reads, changes
 // something, or undoes something (stops a GPU, deletes a key, takes a spot
 // node back). Clients use them to decide what to confirm; Anthropic's
-// connector directory requires them. None of these tools reach anything but
-// the ParalonCloud API, so openWorldHint is false throughout.
-const READ = { readOnlyHint: true, openWorldHint: false };
+// connector directory and OpenAI's plugin review require them, all three
+// hints explicit on every tool. A tool that spends credits or changes what
+// renters pay or see is marked destructive, so clients confirm it first.
+// openWorldHint is false except where a tool lets people outside the account
+// in (set_node_access).
+const READ = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
+const SPEND = (idempotent) => ({ readOnlyHint: false, destructiveHint: true, idempotentHint: idempotent, openWorldHint: false });
 const WRITE = (idempotent) => ({ readOnlyHint: false, destructiveHint: false, idempotentHint: idempotent, openWorldHint: false });
 const UNDO = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false };
 const ANNOTATIONS = {
@@ -413,12 +417,12 @@ const ANNOTATIONS = {
   // Spends credits per minute; the price ceiling and the automatic
   // idempotency key keep a repeat from starting a second GPU, but each call
   // is a new rental, so it is not idempotent.
-  create_rental: { title: "Rent a GPU (spends credits)", ...WRITE(false) },
+  create_rental: { title: "Rent a GPU (spends credits)", ...SPEND(false) },
   get_rental: { title: "Get a rental and its connection", ...READ },
   list_rentals: { title: "List rentals", ...READ },
   // Sets the auto-stop to a time from now: the same call twice gives two
   // slightly different times, so not idempotent.
-  update_rental: { title: "Change a rental's auto-stop or name", ...WRITE(false) },
+  update_rental: { title: "Change a rental's auto-stop or name", ...SPEND(false) },
   destroy_rental: { title: "Stop a rental (stops billing)", ...UNDO },
   list_ssh_keys: { title: "List SSH keys", ...READ },
   add_ssh_key: { title: "Add an SSH key", ...WRITE(false) },
@@ -428,12 +432,12 @@ const ANNOTATIONS = {
   add_node: { title: "Add a GPU node", ...WRITE(false) },
   get_node_install_command: { title: "Get a node's install command", ...READ },
   set_node_available: { title: "Put a node on or off the market", ...WRITE(true) },
-  set_node_price: { title: "Set a node's price", ...WRITE(true) },
-  update_node: { title: "Update a node", ...WRITE(true) },
+  set_node_price: { title: "Set a node's price", ...SPEND(true) },
+  update_node: { title: "Update a node", ...SPEND(true) },
   reclaim_spot_node: { title: "Take a spot node back (stops its rental)", ...UNDO },
   get_node_access: { title: "Get who can rent a node", ...READ },
   // Replaces the whole list: entries left out lose access.
-  set_node_access: { title: "Set who can rent a node", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  set_node_access: { title: "Set who can rent a node", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
   get_earnings: { title: "Get provider earnings", ...READ },
 };
 for (const t of TOOLS) {
@@ -443,7 +447,7 @@ for (const t of TOOLS) {
 
 function createServer() {
 const server = new Server(
-  { name: "paraloncloud", version: "1.10.0" },
+  { name: "paraloncloud", version: "1.11.0" },
   { capabilities: { tools: {} } }
 );
 
@@ -683,7 +687,7 @@ async function serveHTTP(port) {
 
   const httpServer = http.createServer(async (req, res) => {
     const path = (req.url || "/").split("?")[0].replace(/\/+$/, "") || "/";
-    if (path === "/health") return json(res, 200, { ok: true, version: "1.10.0" });
+    if (path === "/health") return json(res, 200, { ok: true, version: "1.11.0" });
     if (path !== "/mcp" && path !== "/") return json(res, 404, { error: "not_found" });
     if (req.method !== "POST") {
       // Stateless: no server-to-client stream and no session to end.
