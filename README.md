@@ -1,12 +1,14 @@
 # ParalonCloud MCP server
 
-Rent GPUs from inside your AI agent, and, if you provide GPUs, run your own nodes from it.
+Rent GPUs and render Blender scenes from inside your AI agent, and, if you provide GPUs, run your own nodes from it.
 This is an [MCP](https://modelcontextprotocol.io) server for the
-[ParalonCloud Rental API](https://paraloncloud.com/docs/rental-api) and
+[ParalonCloud Rental API](https://paraloncloud.com/docs/rental-api),
+[Render API](https://paraloncloud.com/docs/render-api) and
 [Provider API](https://paraloncloud.com/docs/provider-api): it lets Claude Code, Claude
 Desktop, Cursor, or any MCP client
 
 - **rent**: browse GPUs, start a rental, get its connection URL, and stop it;
+- **render**: upload a Blender scene, render a frame or an animation, get the frames and the MP4;
 - **provide**: list your nodes with live GPU load and temperature, add a node and get its
   install command, take a node off the market and back, set its price, reclaim a spot
   node, and read your earnings,
@@ -42,6 +44,16 @@ An SSH rental installs every saved key, so the agent can make its own key, add i
 [cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)
 on the computer that holds the private key: `get_rental` returns the command.
 
+### Blender rendering (key needs the `render` scope)
+
+| Tool | What it does | Cost |
+| --- | --- | --- |
+| `create_render_upload` | Open an upload for a `.blend` (up to 20 GB): the addresses the file is sent to, straight to storage, plus your free minutes, credits and the price | free |
+| `create_render` | Render one frame or an animation, with an MP4 if you want one. `use_credits: false` keeps it to the free minutes | free minutes, then **credits** if `use_credits: true` |
+| `get_render` | Progress, time left, what it used; without an id, your newest renders | free |
+| `get_render_files` | Links to the MP4 and the frames, for an hour | free |
+| `cancel_render` | Stop it; finished frames are kept | — |
+
 ### Your nodes, for GPU providers (key needs the `nodes` scope)
 
 | Tool | What it does |
@@ -67,7 +79,8 @@ Payouts are not reachable from the API or this server. Deleting a node stays on 
 1. Create an API key in the [Console](https://paraloncloud.com/console).
 2. To rent, turn on **GPU rentals** for that key (rentals are opt-in), and optionally set
    **Max rentals running at once** as a safety cap.
-3. To manage your own nodes, turn on **My nodes**. One key can have both.
+3. To render Blender scenes, turn on **Rendering**.
+4. To manage your own nodes, turn on **My nodes**. One key can have them all.
 
 Use a **dedicated key** for the agent, not your production key.
 
@@ -131,6 +144,12 @@ The agent calls `list_templates`, picks a node whose `templates` has `comfyui`, 
 `template: "comfyui"` and `hours: 1`, and hands you `connection.app_url` from `get_rental` once the
 app answers, a minute or two after the machine.
 
+> "Render frames 1 to 250 of ~/scenes/lighthouse.blend and give me the MP4. Free minutes only."
+
+The agent calls `create_render_upload`, sends the file to the addresses it gets, calls `create_render`
+with `use_credits: false`, follows it with `get_render`, and downloads the MP4 from `get_render_files`.
+A chat that cannot send files from your computer can still follow your renders and get their files.
+
 As a provider:
 
 > "How are my nodes doing? Is any GPU running hot?"
@@ -148,6 +167,8 @@ As a provider:
   node costs more when the rental starts, nothing is started or charged (`price_changed`), and the
   agent is told to ask you before renting at the new price.
 - Pass `hours` so a rental auto-stops even if the agent forgets to.
+- `create_render` must say `use_credits`: with `false` a render never spends credits. There is no
+  limit per render with `true`: render one frame first to see what an animation will take.
 - The key's `max_active_rentals` limit (set in the Console) caps concurrency regardless.
 - The node tools that change something (`add_node`, `set_node_available`, `set_node_price`,
   `update_node`, `reclaim_spot_node`, `set_node_access`) tell the agent to confirm with you first;
@@ -164,7 +185,7 @@ PARALON_API_KEY=prlc_your_key_here node smoke-test.mjs
 ```
 
 It calls the read-only tools, and the node tools only on a node that does not exist, so it
-changes nothing. Without a key it only starts the server and checks the tool list (what CI runs).
+changes nothing, and opens one render upload it never sends. Without a key it only starts the server and checks the tool list (what CI runs).
 
 ## Releases
 
