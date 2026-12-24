@@ -2,7 +2,8 @@
 // read-only tools end-to-end through the MCP protocol. With a 'rental' key it
 // checks list_gpus and get_balance; with a 'nodes' key, list_my_nodes,
 // get_my_node and get_earnings, plus the error paths of the change tools on a
-// node that does not exist (nothing is changed).
+// node that does not exist (nothing is changed). With a 'render' key, an
+// upload that is never sent and the error paths of the render tools.
 //   PARALON_API_KEY=prlc_... node smoke-test.mjs
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -29,7 +30,7 @@ console.log("TOOLS:", tools.map((t) => t.name).join(", "));
 // Without a key (CI): the server starts and lists its tools, and the tools a
 // release must carry are there. Nothing reaches the API.
 if (!key) {
-  const want = ["list_gpus", "create_rental", "get_rental", "update_rental", "destroy_rental", "list_my_nodes", "get_earnings"];
+  const want = ["list_gpus", "create_rental", "get_rental", "update_rental", "destroy_rental", "create_render_upload", "create_render", "get_render", "get_render_files", "cancel_render", "list_my_nodes", "get_earnings"];
   const missing = want.filter((n) => !tools.some((t) => t.name === n));
   const rent = tools.find((t) => t.name === "create_rental");
   const unannotated = tools.filter((t) => !t.annotations?.title || typeof t.annotations.readOnlyHint !== "boolean").map((t) => t.name);
@@ -51,6 +52,32 @@ console.log("list_gpus:", gpus.data.total, "GPUs, isError:", gpus.isError);
 
 const bal = await call("get_balance");
 console.log("get_balance:", bal.data.balance, bal.data.currency, "isError:", bal.isError);
+
+// Rendering: an empty upload and error paths, so nothing is rendered or charged.
+const renders = await call("get_render");
+if (renders.isError) {
+  console.log("get_render:", renders.data.error, "(no 'render' scope on this key; render tools skipped)");
+} else {
+  console.log("get_render:", renders.data.renders.length, "renders");
+  const none = "00000000-0000-4000-8000-000000000000";
+  const up = await call("create_render_upload", { file_name: "smoke.blend", file_size: 70000000 });
+  const ok = !up.isError && up.data.send.length === 2 && up.data.send[1].offset + up.data.send[1].size === 70000000 && up.data.account;
+  console.log("create_render_upload:", ok ? "ok" : `UNEXPECTED ${JSON.stringify(up.data)}`);
+  if (!ok) process.exitCode = 1;
+  for (const [tool, args, want] of [
+    ["create_render_upload", {}, "invalid_request"],
+    ["create_render", { upload_id: up.data.upload_id }, "invalid_request"],
+    ["create_render", { upload_id: up.data.upload_id, use_credits: false }, "upload_incomplete"],
+    ["get_render", { render_id: none }, "not_found"],
+    ["get_render_files", { render_id: none }, "not_found"],
+    ["cancel_render", { render_id: none }, "not_found"],
+  ]) {
+    const r = await call(tool, args);
+    const good = r.isError && r.data.error === want;
+    console.log(`${tool} (${want}):`, good ? "ok" : `UNEXPECTED ${JSON.stringify(r.data)}`);
+    if (!good) process.exitCode = 1;
+  }
+}
 
 const nodes = await call("list_my_nodes");
 if (nodes.isError) {

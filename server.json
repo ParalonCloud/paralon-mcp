@@ -2,26 +2,26 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.ParalonCloud/paralon-mcp",
   "title": "ParalonCloud",
-  "description": "Rent GPUs on ParalonCloud, or as a provider manage your nodes, prices and earnings.",
+  "description": "Rent GPUs, render Blender scenes, or as a provider manage your nodes, prices and earnings.",
   "websiteUrl": "https://paraloncloud.com/docs/rental-api/mcp",
   "repository": {
     "url": "https://github.com/ParalonCloud/paralon-mcp",
     "source": "github"
   },
-  "version": "1.11.0",
+  "version": "1.12.0",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@paraloncloud/mcp",
-      "version": "1.11.0",
+      "version": "1.12.0",
       "transport": {
         "type": "stdio"
       },
       "environmentVariables": [
         {
           "name": "PARALON_API_KEY",
-          "description": "A ParalonCloud prlc_ API key: the 'rental' scope for renting, the 'nodes' scope (My nodes) for your own nodes. Create one at https://paraloncloud.com/console.",
+          "description": "A ParalonCloud prlc_ API key: the 'rental' scope for renting, 'render' (Rendering) for Blender renders, the 'nodes' scope (My nodes) for your own nodes. Create one at https://paraloncloud.com/console.",
           "isRequired": true,
           "isSecret": true
         }

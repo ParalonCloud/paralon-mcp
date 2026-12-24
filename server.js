@@ -1,23 +1,25 @@
 #!/usr/bin/env node
-// MCP server for the ParalonCloud Rental API and Provider API.
+// MCP server for the ParalonCloud Rental API, Render API and Provider API.
 //
 // Exposes the REST API (https://paraloncloud.com/api/v1) as MCP tools so an AI
 // agent can browse GPUs, rent one with JupyterLab or SSH, poll it for the
 // connection, and stop it; register the SSH public keys an SSH rental logs in
-// with;
+// with; render a Blender scene and get its files;
 // and, for a GPU provider, manage their own nodes: list them with live GPU
 // load and temperature, add one and get its install command, take it off the
 // market and back, set its price, reclaim a spot node, and read earnings.
 //
 // Config lives in the MCP client, not here. The server reads two env vars:
 //   PARALON_API_KEY   (required)  a prlc_ key: the 'rental' scope for the
-//                                 rental tools, the 'nodes' scope for the
-//                                 provider tools (both can be on one key)
+//                                 rental tools, 'render' for the Blender
+//                                 render tools, 'nodes' for the provider
+//                                 tools (one key can have them all)
 //   PARALON_BASE_URL  (optional)  defaults to https://paraloncloud.com/api/v1
 //
 // Safety notes baked into the tool descriptions: create_rental and
 // destroy_rental move money (per-minute billing), so the client should confirm
-// them with the user. Renting is asynchronous — create returns a pending
+// them with the user. create_render uses the account's free minutes, and its
+// credits only when the call says use_credits: true. Renting is asynchronous — create returns a pending
 // rental_id; call get_rental until status is "running" for the connection URL.
 
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
@@ -57,7 +59,7 @@ async function api(method, path, { body, headers } = {}) {
       data: {
         error: "missing_api_key",
         message:
-          "Set PARALON_API_KEY in your MCP client config: a prlc_ key with the 'rental' scope for rentals, or the 'nodes' scope (My nodes) for your own nodes (create one at https://paraloncloud.com/console).",
+          "Set PARALON_API_KEY in your MCP client config: a prlc_ key with the 'rental' scope for rentals, 'render' (Rendering) for Blender renders, or 'nodes' (My nodes) for your own nodes (create one at https://paraloncloud.com/console).",
       },
     };
   }
@@ -98,7 +100,7 @@ function reply(result, note) {
     data = {
       ...data,
       how_to_fix:
-        "In https://paraloncloud.com/console → API keys, open this key's settings and turn on the scope it names: 'GPU rentals' for the rental tools, 'My nodes' for the node and earnings tools.",
+        "In https://paraloncloud.com/console → API keys, open this key's settings and turn on the scope it names: 'GPU rentals' for the rental tools, 'Rendering' for the render tools, 'My nodes' for the node and earnings tools. An app connected by signing in gets it when it is disconnected and connected again, with that box ticked.",
     };
   }
   const payload = note ? { note, ...data } : data;
@@ -107,6 +109,22 @@ function reply(result, note) {
     isError: !result.ok,
   };
 }
+
+const invalid = (message) => reply({ ok: false, data: { error: "invalid_request", message } });
+
+// The next parts of an upload that have not arrived, each with its place in
+// the file and the address to send it to. The API signs 20 at a time.
+const PARTS_AT_ONCE = 20;
+function uploadParts(up, urls) {
+  return Object.entries(urls || {})
+    .map(([n, url]) => {
+      const offset = (Number(n) - 1) * up.part_size;
+      return { part: Number(n), offset, size: Math.min(up.part_size, up.file_size - offset), url };
+    })
+    .sort((a, b) => a.part - b.part);
+}
+
+const RENDER_ACTIVE = ["queued", "starting", "running"];
 
 const TOOLS = [
   {
@@ -244,6 +262,83 @@ const TOOLS = [
       type: "object",
       properties: { key_id: { type: "string" } },
       required: ["key_id"],
+      additionalProperties: false,
+    },
+  },
+
+  // ---- Blender rendering (key needs the 'render' scope)
+  {
+    name: "create_render_upload",
+    description:
+      "Opens an upload for a Blender scene (.blend, up to 20 GB) and returns its upload_id and the addresses the file is sent to, straight to storage: for each part its offset and size in bytes and a url that takes an HTTP PUT for 6 hours, up to 20 parts of 64 MB at a time. The file itself does not pass through this tool. With the upload_id of an open upload it returns the parts that have not arrived yet, for a file of more than 20 parts or an upload that was cut. Also returns what the account can render with: free_minutes_left, credits_available in USD, price_per_4090_hour, and the Blender versions. An upload is deleted a day after its last render. No cost.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        file_name: { type: "string", description: "The scene's file name, e.g. 'scene.blend'. For a new upload." },
+        file_size: { type: "integer", minimum: 1, description: "The exact size of the file in bytes. For a new upload." },
+        upload_id: { type: "string", description: "An open upload, to get the parts still missing. Without file_name and file_size." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "create_render",
+    description:
+      "Starts a render of an uploaded Blender scene on NVIDIA RTX GPUs: one frame, or an animation (frame_start and frame_end) with an optional MP4. The account's free render minutes are used first. With use_credits true, its credits pay for the rest, by the time each finished frame took, and there is no spending limit per render other than the balance; with false, nothing is ever charged and the render stops when the free minutes end. Settings left out are read from the file. Returns the render's id at once; it renders in the background. One upload can be rendered several times.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        upload_id: { type: "string", description: "The upload_id of a scene whose parts have all been sent." },
+        use_credits: { type: "boolean", description: "true: free minutes first, then the account's credits. false: free minutes only." },
+        frame: { type: "integer", minimum: 1, description: "One frame. Without it and without a range: the frame the file was saved on." },
+        frame_start: { type: "integer", minimum: 0, description: "First frame of an animation, together with frame_end." },
+        frame_end: { type: "integer", minimum: 1, description: "Last frame of an animation (up to 10,000 frames)." },
+        video: { type: "string", enum: ["none", "with_frames", "only"], description: "For an animation: 'with_frames' for the frames and an MP4, 'only' for the MP4 alone, 'none' (default) for the frames alone." },
+        video_fps: { type: "number", minimum: 1, maximum: 240, description: "Frames per second of the MP4. Default: the file's." },
+        format: { type: "string", enum: ["PNG", "JPEG", "EXR"], description: "Image format. Default PNG. EXR has no video." },
+        engine: { type: "string", enum: ["CYCLES", "EEVEE", "WORKBENCH"], description: "Default: the file's." },
+        samples: { type: "integer", minimum: 1, description: "Default: the file's." },
+        resolution_x: { type: "integer", minimum: 1, description: "Pixels, together with resolution_y. Default: the file's." },
+        resolution_y: { type: "integer", minimum: 1 },
+        blender_version: { type: "string", description: "One of the offered versions, e.g. '4.5'. Default: chosen from the file." },
+      },
+      required: ["upload_id", "use_credits"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_render",
+    description:
+      "One render: status (queued, starting, running, completed, failed, cancelled), frames_done of frames_total, eta_seconds, the settings it uses, free_minutes_used, credits_used and credits_estimate in USD, error, and url (its page on paraloncloud.com). While it is under way this waits up to about 24 seconds and returns as soon as it ends. frame_end before frame_end_asked means the minutes or credits ended first; can_continue says whether the missing frames can still be rendered, from its page. Without render_id: the account's newest 20 renders. Read-only.",
+    inputSchema: {
+      type: "object",
+      properties: { render_id: { type: "string", description: "Leave out to list the newest renders." } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_render_files",
+    description:
+      "Download links for a render's files: the MP4 (video) and the frames, 20 at a time in frame order; next_after is where the next page starts, null on the last. The links work for an hour, for whoever has them. Frames of an animation are there as soon as each is finished. Files are kept for 7 days after the render ended. Read-only.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        render_id: { type: "string" },
+        after: { type: "integer", description: "next_after of the previous answer." },
+        limit: { type: "integer", minimum: 1, maximum: 200, description: "Frames in one answer. Default 20." },
+      },
+      required: ["render_id"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "cancel_render",
+    description:
+      "Stops a render that is queued or under way. The finished frames are kept, and what they cost stays charged; nothing more is.",
+    inputSchema: {
+      type: "object",
+      properties: { render_id: { type: "string" } },
+      required: ["render_id"],
       additionalProperties: false,
     },
   },
@@ -427,6 +522,12 @@ const ANNOTATIONS = {
   list_ssh_keys: { title: "List SSH keys", ...READ },
   add_ssh_key: { title: "Add an SSH key", ...WRITE(false) },
   delete_ssh_key: { title: "Delete an SSH key", ...UNDO },
+  create_render_upload: { title: "Open an upload for a Blender scene", ...WRITE(false) },
+  // Each call is a new render, on the free minutes and maybe credits.
+  create_render: { title: "Render a Blender scene (may spend credits)", ...SPEND(false) },
+  get_render: { title: "Get a render's progress", ...READ },
+  get_render_files: { title: "Get a render's files", ...READ },
+  cancel_render: { title: "Stop a render", ...UNDO },
   list_my_nodes: { title: "List my GPU nodes", ...READ },
   get_my_node: { title: "Get one of my nodes", ...READ },
   add_node: { title: "Add a GPU node", ...WRITE(false) },
@@ -447,7 +548,7 @@ for (const t of TOOLS) {
 
 function createServer() {
 const server = new Server(
-  { name: "paraloncloud", version: "1.11.0" },
+  { name: "paraloncloud", version: "1.12.0" },
   { capabilities: { tools: {} } }
 );
 
@@ -571,6 +672,110 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       return reply(await api("DELETE", `/ssh-keys/${encodeURIComponent(args.key_id)}`));
     }
 
+    // ---- Blender rendering
+    case "create_render_upload": {
+      const fresh = !args.upload_id;
+      if (fresh && (!args.file_name || !args.file_size)) {
+        return invalid("file_name and file_size (the file's exact size in bytes) are required for a new upload.");
+      }
+      if (!fresh && (args.file_name || args.file_size)) {
+        return invalid("Send upload_id alone to go on with an upload, or file_name and file_size for a new one.");
+      }
+      const path = "/renders/uploads";
+      const up = fresh
+        ? await api("POST", path, { body: { file_name: args.file_name, file_size: args.file_size } })
+        : await api("GET", `${path}/${encodeURIComponent(args.upload_id)}`);
+      if (!up.ok) return reply(up);
+      const { id, status, file_size, part_size, parts, done = [] } = up.data;
+      const arrived = new Set(done);
+      const missing = [];
+      for (let n = 1; n <= (parts || 0) && status === "uploading"; n++) if (!arrived.has(n)) missing.push(n);
+      let urls = up.data.urls;
+      if (missing.length && !Object.keys(urls || {}).length) {
+        const more = await api("POST", `${path}/${id}/parts`, { body: { parts: missing.slice(0, PARTS_AT_ONCE) } });
+        if (!more.ok) return reply(more);
+        urls = more.data.urls;
+      }
+      const send = missing.length ? uploadParts(up.data, urls) : [];
+      const options = await api("GET", "/renders/options");
+      const o = options.ok ? options.data : {};
+      return reply(
+        {
+          ok: true,
+          data: {
+            upload_id: id,
+            status,
+            file_size,
+            parts_total: parts,
+            parts_missing: missing.length,
+            send,
+            account: options.ok
+              ? { free_minutes_left: o.free_minutes_left, credits_available: o.credits_available, price_per_4090_hour: o.price_per_4090_hour }
+              : null,
+            blender_versions: o.blender_versions,
+            default_blender_version: o.default_blender_version,
+          },
+        },
+        !missing.length
+          ? "Every part has arrived: the scene can be rendered."
+          : parts === 1
+          ? 'One part, the whole file: an HTTP PUT of the file to send[0].url, without an Authorization header (curl -T "<file>" "<url>"). Once it answers 200, the scene can be rendered.'
+          : `The file is ${parts} parts. Each entry of send is an HTTP PUT of the size bytes that start at offset, without an Authorization header.${missing.length > send.length ? ` ${missing.length - send.length} more parts come after these, from this tool with the upload_id.` : ""} Once each has answered 200, the scene can be rendered.`
+      );
+    }
+
+    case "create_render": {
+      if (!args.upload_id) return invalid("upload_id is required.");
+      if (typeof args.use_credits !== "boolean") {
+        return invalid("use_credits is required: true (free minutes, then the account's credits) or false (free minutes only).");
+      }
+      const { video, ...body } = args;
+      if (video === "with_frames") body.video = true;
+      if (video === "only") body.video = "only";
+      const result = await api("POST", "/renders", { body });
+      if (!result.ok && result.data?.error === "free_minutes_used") {
+        result.data.message = "The account's free render minutes are used, and use_credits is false. Nothing was started or charged.";
+      }
+      return reply(
+        result,
+        result.ok
+          ? `The render is started. Its progress is in get_render and on its page. ${args.use_credits ? "The account's credits pay for frames once its free minutes are used." : "It uses the free minutes only."}`
+          : undefined
+      );
+    }
+
+    case "get_render": {
+      if (!args.render_id) {
+        const list = await api("GET", "/renders");
+        if (list.ok) {
+          const keep = ["id", "url", "status", "file_name", "frame_start", "frame_end", "frames_done", "frames_total", "video", "error", "created_at", "files_until"];
+          list.data = { renders: (list.data.renders || []).slice(0, 20).map((r) => Object.fromEntries(keep.map((k) => [k, r[k]]))) };
+        }
+        return reply(list);
+      }
+      // As get_rental: wait here instead of being asked again and again.
+      const path = `/renders/${encodeURIComponent(args.render_id)}`;
+      let result = await api("GET", path);
+      for (let waited = 0; result.ok && RENDER_ACTIVE.includes(result.data.status) && waited < 24000; waited += 4000) {
+        await sleep(4000);
+        const next = await api("GET", path);
+        if (!next.ok) break; // the last good answer is worth more than a blip
+        result = next;
+      }
+      return reply(result);
+    }
+
+    case "get_render_files": {
+      if (!args.render_id) return invalid("render_id is required.");
+      const q = new URLSearchParams({ limit: String(args.limit || 20) });
+      if (args.after != null) q.set("after", String(args.after));
+      return reply(await api("GET", `/renders/${encodeURIComponent(args.render_id)}/files?${q}`));
+    }
+
+    case "cancel_render":
+      if (!args.render_id) return invalid("render_id is required.");
+      return reply(await api("POST", `/renders/${encodeURIComponent(args.render_id)}/cancel`));
+
     // ---- Provider tools
     case "list_my_nodes":
       return reply(await api("GET", "/nodes"));
@@ -687,7 +892,7 @@ async function serveHTTP(port) {
 
   const httpServer = http.createServer(async (req, res) => {
     const path = (req.url || "/").split("?")[0].replace(/\/+$/, "") || "/";
-    if (path === "/health") return json(res, 200, { ok: true, version: "1.11.0" });
+    if (path === "/health") return json(res, 200, { ok: true, version: "1.12.0" });
     if (path !== "/mcp" && path !== "/") return json(res, 404, { error: "not_found" });
     if (req.method !== "POST") {
       // Stateless: no server-to-client stream and no session to end.
