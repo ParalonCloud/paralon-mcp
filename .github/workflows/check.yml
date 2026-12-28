@@ -23,3 +23,4 @@ jobs:
       - run: npm ci
       - run: node --check server.js
       - run: node smoke-test.mjs
+      - run: node group-test.mjs
