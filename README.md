@@ -49,10 +49,10 @@ on the computer that holds the private key: `get_rental` returns the command.
 | Tool | What it does | Cost |
 | --- | --- | --- |
 | `create_render_upload` | Open an upload for a `.blend` (up to 20 GB): the addresses the file is sent to, straight to storage, plus your free minutes, credits and the price | free |
-| `create_render` | Render one frame or an animation, with an MP4 if you want one. `use_credits: false` keeps it to the free minutes | free minutes, then **credits** if `use_credits: true` |
-| `get_render` | Progress, time left, what it used; without an id, your newest renders | free |
-| `get_render_files` | Links to the MP4 and the frames, for an hour | free |
-| `cancel_render` | Stop it; finished frames are kept | — |
+| `create_render` | Render one frame or an animation, with an MP4 if you want one, from one camera or up to 20 at once (`shots`). `use_credits: false` keeps it to the free minutes | free minutes, then **credits** if `use_credits: true` |
+| `get_render` | Progress, time left, what it used; with a `group_id`, every camera of a render of several; without an id, your newest renders | free |
+| `get_render_files` | Links to the MP4 and the frames, for an hour; of one render or of every camera | free |
+| `cancel_render` | Stop one render or every camera; finished frames are kept | — |
 
 ### Your nodes, for GPU providers (key needs the `nodes` scope)
 
@@ -148,6 +148,11 @@ app answers, a minute or two after the machine.
 
 The agent calls `create_render_upload`, sends the file to the addresses it gets, calls `create_render`
 with `use_credits: false`, follows it with `get_render`, and downloads the MP4 from `get_render_files`.
+> "Render frame 1 of ~/scenes/house.blend from the cameras Front, Side and Top."
+
+The agent sends the file once and calls `create_render` with a `shots` entry per camera. It follows them
+together by `group_id`. Camera names are written exactly as in Blender.
+
 A chat that cannot send files from your computer can still follow your renders and get their files.
 
 As a provider:
@@ -181,10 +186,11 @@ As a provider:
 
 ```bash
 npm ci
+node group-test.mjs
 PARALON_API_KEY=prlc_your_key_here node smoke-test.mjs
 ```
 
-It calls the read-only tools, and the node tools only on a node that does not exist, so it
+`group-test.mjs` plays the API itself: no key and no network. `smoke-test.mjs` calls the read-only tools, and the node tools only on a node that does not exist, so it
 changes nothing, and opens one render upload it never sends. Without a key it only starts the server and checks the tool list (what CI runs).
 
 ## Releases

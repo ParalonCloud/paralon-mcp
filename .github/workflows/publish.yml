@@ -38,6 +38,7 @@ jobs:
       - run: npm ci
       - run: node --check server.js
       - run: node smoke-test.mjs
+      - run: node group-test.mjs
       - run: npm publish --provenance --access public
       # The official MCP registry (registry.modelcontextprotocol.io), by the
       # same OIDC token: the io.github.ParalonCloud namespace is granted to a

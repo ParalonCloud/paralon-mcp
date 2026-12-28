@@ -124,7 +124,41 @@ function uploadParts(up, urls) {
     .sort((a, b) => a.part - b.part);
 }
 
+const ONE_ID = "Send render_id, or group_id for a render of several cameras: one of them.";
+const renderPath = (a) => (a.group_id ? `/renders/groups/${encodeURIComponent(a.group_id)}` : `/renders/${encodeURIComponent(a.render_id)}`);
+
+// A render's or a shot's settings as the API takes them.
+function renderBody({ video, shots, ...body }) {
+  if (video === "with_frames") body.video = true;
+  if (video === "only") body.video = "only";
+  if (video === "none") body.video = false;
+  return body;
+}
+
+// A group with what is worth reading of each camera: 20 full renders are long.
+function groupSummary(g) {
+  const keep = ["id", "scene", "camera", "view_layer", "status", "frames_done", "frames_total", "eta_seconds", "queue_position", "video", "credits_used", "can_continue", "error"];
+  return { ...g, renders: (g.renders || []).map((r) => Object.fromEntries(keep.filter((k) => r[k] != null).map((k) => [k, r[k]]))) };
+}
+
 const RENDER_ACTIVE = ["queued", "starting", "running"];
+
+// What a render and each of its shots can set.
+const RENDER_SETTINGS = {
+  scene: { type: "string", description: "A scene of the file, by its exact name. Default: the one the file was saved on." },
+  camera: { type: "string", description: "A camera of that scene, by its exact name in Blender. Default: the scene's active camera, or the ones on its timeline markers." },
+  view_layer: { type: "string", description: "Only this view layer, by its exact name, without the compositor. Default: as the file has it." },
+  frame: { type: "integer", minimum: 1, description: "One frame. Without it and without a range: the frame the file was saved on." },
+  frame_start: { type: "integer", minimum: 0, description: "First frame of an animation, together with frame_end." },
+  frame_end: { type: "integer", minimum: 1, description: "Last frame of an animation (up to 10,000 frames)." },
+  video: { type: "string", enum: ["none", "with_frames", "only"], description: "For an animation: 'with_frames' for the frames and an MP4, 'only' for the MP4 alone, 'none' (default) for the frames alone." },
+  video_fps: { type: "number", minimum: 1, maximum: 240, description: "Frames per second of the MP4. Default: the file's." },
+  format: { type: "string", enum: ["PNG", "JPEG", "EXR"], description: "Image format. Default PNG. EXR has no video." },
+  engine: { type: "string", enum: ["CYCLES", "EEVEE", "WORKBENCH"], description: "Default: the file's." },
+  samples: { type: "integer", minimum: 1, description: "Default: the file's." },
+  resolution_x: { type: "integer", minimum: 1, description: "Pixels, together with resolution_y. Default: the file's." },
+  resolution_y: { type: "integer", minimum: 1, description: "Pixels, together with resolution_x. Default: the file's." },
+};
 
 const TOOLS = [
   {
@@ -142,7 +176,7 @@ const TOOLS = [
   {
     name: "get_balance",
     description:
-      "The account's credit balance in USD. Rentals are billed per minute from it. Read-only, no cost.",
+      "The account's money in USD: balance (credits to spend) and earnings_balance (what a GPU provider has earned and not withdrawn yet). Rentals are billed from the credits per minute, and renders per finished frame once the free render minutes are used. It is the money of the account, or of the team, the connection belongs to. The free render minutes are not in it. Read-only, no cost.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
@@ -185,7 +219,7 @@ const TOOLS = [
       "One rental: status, price, expires_at (its auto-stop, or null), and connection details. For JupyterLab, connection.access_url (a link with its token); for SSH, connection.ssh_command (it connects through Cloudflare, so the computer holding the private key needs Cloudflare's tunnel client). With an app, app.state (installing, starting, ready or failed) and, once ready, connection.app_url (a link with its token). Links with a token work for whoever has them. While a new rental is still starting, this waits up to about 24 seconds and returns as soon as it is ready; connection_pending is false once the link works. Read-only.",
     inputSchema: {
       type: "object",
-      properties: { rental_id: { type: "string" } },
+      properties: { rental_id: { type: "string", description: "The rental's id, from its start or from the list of rentals." } },
       required: ["rental_id"],
       additionalProperties: false,
     },
@@ -209,7 +243,7 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        rental_id: { type: "string" },
+        rental_id: { type: "string", description: "The rental's id, from its start or from the list of rentals." },
         hours: {
           type: ["integer", "null"],
           minimum: 1,
@@ -228,7 +262,7 @@ const TOOLS = [
       "Stops a rental and its billing. The machine and its files are deleted. Stopping a rental that is already stopped changes nothing.",
     inputSchema: {
       type: "object",
-      properties: { rental_id: { type: "string" } },
+      properties: { rental_id: { type: "string", description: "The rental's id, from its start or from the list of rentals." } },
       required: ["rental_id"],
       additionalProperties: false,
     },
@@ -260,7 +294,7 @@ const TOOLS = [
       "Deletes a saved SSH public key by its id. New SSH rentals no longer accept it; a rental already running keeps it until it stops.",
     inputSchema: {
       type: "object",
-      properties: { key_id: { type: "string" } },
+      properties: { key_id: { type: "string", description: "The key's id, from the list of SSH keys." } },
       required: ["key_id"],
       additionalProperties: false,
     },
@@ -284,22 +318,20 @@ const TOOLS = [
   {
     name: "create_render",
     description:
-      "Starts a render of an uploaded Blender scene on NVIDIA RTX GPUs: one frame, or an animation (frame_start and frame_end) with an optional MP4. The account's free render minutes are used first. With use_credits true, its credits pay for the rest, by the time each finished frame took, and there is no spending limit per render other than the balance; with false, nothing is ever charged and the render stops when the free minutes end. Settings left out are read from the file. Returns the render's id at once; it renders in the background. One upload can be rendered several times.",
+      "Starts a render of an uploaded Blender scene on NVIDIA RTX GPUs: one frame, or an animation (frame_start and frame_end) with an optional MP4, from the file's own camera, from one named in camera, or from up to 20 of them with shots. The account's free render minutes are used first. With use_credits true, its credits pay for the rest, by the time each finished frame took, and there is no spending limit per render other than the balance; with false, nothing is ever charged and the render stops when the free minutes end. Settings left out are read from the file. Returns the render's id at once; it renders in the background. With shots it returns a group_id and one render per camera: on free minutes they go one after another, on credits at the same time, and the price is the same as one by one. One upload can be rendered several times.",
     inputSchema: {
       type: "object",
       properties: {
         upload_id: { type: "string", description: "The upload_id of a scene whose parts have all been sent." },
         use_credits: { type: "boolean", description: "true: free minutes first, then the account's credits. false: free minutes only." },
-        frame: { type: "integer", minimum: 1, description: "One frame. Without it and without a range: the frame the file was saved on." },
-        frame_start: { type: "integer", minimum: 0, description: "First frame of an animation, together with frame_end." },
-        frame_end: { type: "integer", minimum: 1, description: "Last frame of an animation (up to 10,000 frames)." },
-        video: { type: "string", enum: ["none", "with_frames", "only"], description: "For an animation: 'with_frames' for the frames and an MP4, 'only' for the MP4 alone, 'none' (default) for the frames alone." },
-        video_fps: { type: "number", minimum: 1, maximum: 240, description: "Frames per second of the MP4. Default: the file's." },
-        format: { type: "string", enum: ["PNG", "JPEG", "EXR"], description: "Image format. Default PNG. EXR has no video." },
-        engine: { type: "string", enum: ["CYCLES", "EEVEE", "WORKBENCH"], description: "Default: the file's." },
-        samples: { type: "integer", minimum: 1, description: "Default: the file's." },
-        resolution_x: { type: "integer", minimum: 1, description: "Pixels, together with resolution_y. Default: the file's." },
-        resolution_y: { type: "integer", minimum: 1 },
+        ...RENDER_SETTINGS,
+        shots: {
+          type: "array",
+          minItems: 1,
+          maxItems: 20,
+          description: "Several cameras of the scene in one render, one entry each. An entry has its own settings, and what it leaves out is taken from the settings beside shots, then from the file.",
+          items: { type: "object", properties: RENDER_SETTINGS, additionalProperties: false },
+        },
         blender_version: { type: "string", description: "One of the offered versions, e.g. '4.5'. Default: chosen from the file." },
       },
       required: ["upload_id", "use_credits"],
@@ -309,36 +341,41 @@ const TOOLS = [
   {
     name: "get_render",
     description:
-      "One render: status (queued, starting, running, completed, failed, cancelled), frames_done of frames_total, eta_seconds, the settings it uses, free_minutes_used, credits_used and credits_estimate in USD, error, and url (its page on paraloncloud.com). While it is under way this waits up to about 24 seconds and returns as soon as it ends. frame_end before frame_end_asked means the minutes or credits ended first; can_continue says whether the missing frames can still be rendered, from its page. Without render_id: the account's newest 20 renders. Read-only.",
+      "One render: status (queued, starting, running, completed, failed, cancelled), frames_done of frames_total, eta_seconds, the settings it uses, free_minutes_used, credits_used and credits_estimate in USD, error, and url (its page on paraloncloud.com). While it is under way this waits up to about 24 seconds and returns as soon as it ends. frame_end before frame_end_asked means the minutes or credits ended first; can_continue says whether the missing frames can still be rendered, from its page. With group_id: a render of several cameras, with the status of the whole (also partial: some frames are missing), its totals, and the id, camera, status and progress of each. Without either: the account's newest 20 renders. Read-only.",
     inputSchema: {
       type: "object",
-      properties: { render_id: { type: "string", description: "Leave out to list the newest renders." } },
+      properties: {
+        render_id: { type: "string", description: "One render." },
+        group_id: { type: "string", description: "A render of several cameras, as create_render returned it for shots." },
+      },
       additionalProperties: false,
     },
   },
   {
     name: "get_render_files",
     description:
-      "Download links for a render's files: the MP4 (video) and the frames, 20 at a time in frame order; next_after is where the next page starts, null on the last. The links work for an hour, for whoever has them. Frames of an animation are there as soon as each is finished. Files are kept for 7 days after the render ended. Read-only.",
+      "Download links for a render's files: the MP4 (video) and the frames, 20 at a time in frame order; next_after is where the next page starts, null on the last. The links work for an hour, for whoever has them. Frames of an animation are there as soon as each is finished. Files are kept for 7 days after the render ended. With group_id: the MP4 and the first frames of every camera, 20 frames in all; the rest of a camera's frames come with its render_id. Read-only.",
     inputSchema: {
       type: "object",
       properties: {
-        render_id: { type: "string" },
-        after: { type: "integer", description: "next_after of the previous answer." },
-        limit: { type: "integer", minimum: 1, maximum: 200, description: "Frames in one answer. Default 20." },
+        render_id: { type: "string", description: "One render, or one camera of a group." },
+        group_id: { type: "string", description: "Every camera of a render of several." },
+        after: { type: "integer", description: "next_after of the previous answer. With render_id." },
+        limit: { type: "integer", minimum: 1, maximum: 200, description: "Frames in one answer. Default 20. With render_id." },
       },
-      required: ["render_id"],
       additionalProperties: false,
     },
   },
   {
     name: "cancel_render",
     description:
-      "Stops a render that is queued or under way. The finished frames are kept, and what they cost stays charged; nothing more is.",
+      "Stops a render that is queued or under way: one, or with group_id every camera of a render of several. The finished frames are kept, and what they cost stays charged; nothing more is.",
     inputSchema: {
       type: "object",
-      properties: { render_id: { type: "string" } },
-      required: ["render_id"],
+      properties: {
+        render_id: { type: "string", description: "One render, or one camera of a group; the others go on." },
+        group_id: { type: "string", description: "Every camera of a render of several." },
+      },
       additionalProperties: false,
     },
   },
@@ -352,7 +389,7 @@ const TOOLS = [
   },
   {
     name: "get_my_node",
-    description: "For GPU providers: one of the account's nodes, with the same fields as the node list. Read-only.",
+    description: "For GPU providers: one of the account's nodes: its state (available, rented, paused, not_verified, not_ready, offline), GPUs and VRAM, price with its allowed range, verification, reputation, the current rental (never the renter), and live load, temperature, power and memory from the last minute. The same fields as the node list, for one node. Read-only.",
     inputSchema: {
       type: "object",
       properties: { node_id: { type: "string", description: "The node's id." } },
@@ -383,7 +420,7 @@ const TOOLS = [
       "For GPU providers: the install command for an existing node, to reinstall it or move it to another machine. It contains the node's secret token. Read-only.",
     inputSchema: {
       type: "object",
-      properties: { node_id: { type: "string" } },
+      properties: { node_id: { type: "string", description: "The node's id, from the node list." } },
       required: ["node_id"],
       additionalProperties: false,
     },
@@ -395,8 +432,8 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        node_id: { type: "string" },
-        available: { type: "boolean" },
+        node_id: { type: "string", description: "The node's id, from the node list." },
+        available: { type: "boolean", description: "true: on the market. false: off it." },
       },
       required: ["node_id", "available"],
       additionalProperties: false,
@@ -409,7 +446,7 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        node_id: { type: "string" },
+        node_id: { type: "string", description: "The node's id, from the node list." },
         price_per_hour: { type: ["number", "null"], description: "USD per hour, or null for the default price." },
       },
       required: ["node_id", "price_per_hour"],
@@ -423,11 +460,11 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        node_id: { type: "string" },
-        name: { type: "string" },
-        spot: { type: "boolean" },
-        available: { type: "boolean" },
-        price_per_hour: { type: ["number", "null"] },
+        node_id: { type: "string", description: "The node's id, from the node list." },
+        name: { type: "string", description: "A new label, up to 100 characters." },
+        spot: { type: "boolean", description: "true: a spot node, discounted and reclaimable. false: a regular one." },
+        available: { type: "boolean", description: "true: on the market. false: off it." },
+        price_per_hour: { type: ["number", "null"], description: "USD per hour for the whole node, or null for the default price." },
       },
       required: ["node_id"],
       additionalProperties: false,
@@ -439,7 +476,7 @@ const TOOLS = [
       "For GPU providers: takes a spot node back for the owner's own use. Rentals and other work go off it; a spot rental running on it stops two minutes later, and its renter is told. Spot nodes only. The node stays off the market until it is put back.",
     inputSchema: {
       type: "object",
-      properties: { node_id: { type: "string" } },
+      properties: { node_id: { type: "string", description: "The node's id, from the node list." } },
       required: ["node_id"],
       additionalProperties: false,
     },
@@ -450,7 +487,7 @@ const TOOLS = [
       "For GPU providers: who can rent a node. An empty list (private: false) means everyone; otherwise only the people (email), email domains and organizations listed see the node and can rent it. Read-only.",
     inputSchema: {
       type: "object",
-      properties: { node_id: { type: "string" } },
+      properties: { node_id: { type: "string", description: "The node's id, from the node list." } },
       required: ["node_id"],
       additionalProperties: false,
     },
@@ -462,15 +499,16 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        node_id: { type: "string" },
+        node_id: { type: "string", description: "The node's id, from the node list." },
         entries: {
           type: "array",
+          description: "Everyone who can rent the node. An empty list opens it to all.",
           maxItems: 50,
           items: {
             type: "object",
             properties: {
-              kind: { type: "string", enum: ["email", "domain", "org"] },
-              value: { type: "string" },
+              kind: { type: "string", enum: ["email", "domain", "org"], description: "One person, everyone with an email at a domain, or an organization." },
+              value: { type: "string", description: "The email address, the domain, or the organization's name or ID." },
             },
             required: ["kind", "value"],
             additionalProperties: false,
@@ -487,7 +525,7 @@ const TOOLS = [
       "For GPU providers: the account's earnings in USD by UTC day for the last days days (default 30, max 366): rentals per node and inference, after the platform fee; the total; the balance that can be withdrawn now; and what running rentals have billed so far. Payouts are not available here. Read-only.",
     inputSchema: {
       type: "object",
-      properties: { days: { type: "integer", minimum: 1, maximum: 366 } },
+      properties: { days: { type: "integer", minimum: 1, maximum: 366, description: "How many days back, today included. Default 30." } },
       additionalProperties: false,
     },
   },
@@ -548,7 +586,7 @@ for (const t of TOOLS) {
 
 function createServer() {
 const server = new Server(
-  { name: "paraloncloud", version: "1.12.0" },
+  { name: "paraloncloud", version: "1.13.0" },
   { capabilities: { tools: {} } }
 );
 
@@ -729,32 +767,33 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       if (typeof args.use_credits !== "boolean") {
         return invalid("use_credits is required: true (free minutes, then the account's credits) or false (free minutes only).");
       }
-      const { video, ...body } = args;
-      if (video === "with_frames") body.video = true;
-      if (video === "only") body.video = "only";
+      const body = renderBody(args);
+      if (args.shots) body.shots = args.shots.map(renderBody);
       const result = await api("POST", "/renders", { body });
+      if (result.ok && result.data.group_id && args.shots) result.data = groupSummary(result.data);
       if (!result.ok && result.data?.error === "free_minutes_used") {
         result.data.message = "The account's free render minutes are used, and use_credits is false. Nothing was started or charged.";
       }
       return reply(
         result,
         result.ok
-          ? `The render is started. Its progress is in get_render and on its page. ${args.use_credits ? "The account's credits pay for frames once its free minutes are used." : "It uses the free minutes only."}`
+          ? `The render is started. Its progress is in get_render${args.shots ? ", by group_id," : ""} and on its page. ${args.use_credits ? "The account's credits pay for frames once its free minutes are used." : "It uses the free minutes only."}`
           : undefined
       );
     }
 
     case "get_render": {
-      if (!args.render_id) {
+      if (args.render_id && args.group_id) return invalid(ONE_ID);
+      if (!args.render_id && !args.group_id) {
         const list = await api("GET", "/renders");
         if (list.ok) {
-          const keep = ["id", "url", "status", "file_name", "frame_start", "frame_end", "frames_done", "frames_total", "video", "error", "created_at", "files_until"];
+          const keep = ["id", "url", "status", "file_name", "camera", "group_id", "frame_start", "frame_end", "frames_done", "frames_total", "video", "error", "created_at", "files_until"];
           list.data = { renders: (list.data.renders || []).slice(0, 20).map((r) => Object.fromEntries(keep.map((k) => [k, r[k]]))) };
         }
         return reply(list);
       }
       // As get_rental: wait here instead of being asked again and again.
-      const path = `/renders/${encodeURIComponent(args.render_id)}`;
+      const path = renderPath(args);
       let result = await api("GET", path);
       for (let waited = 0; result.ok && RENDER_ACTIVE.includes(result.data.status) && waited < 24000; waited += 4000) {
         await sleep(4000);
@@ -762,19 +801,48 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         if (!next.ok) break; // the last good answer is worth more than a blip
         result = next;
       }
+      if (result.ok && args.group_id) result.data = groupSummary(result.data);
       return reply(result);
     }
 
     case "get_render_files": {
-      if (!args.render_id) return invalid("render_id is required.");
+      if (!args.render_id === !args.group_id) return invalid(ONE_ID);
+      if (args.group_id) {
+        if (args.after != null || args.limit != null) return invalid("after and limit go with render_id: each camera of the group has its own.");
+        const group = await api("GET", renderPath(args));
+        if (!group.ok) return reply(group);
+        const renders = group.data.renders || [];
+        const each = Math.max(1, Math.floor(20 / Math.max(1, renders.length)));
+        const files = await Promise.all(renders.map((r) => (r.frames_done ? api("GET", `/renders/${r.id}/files?limit=${each}`) : null)));
+        return reply({
+          ok: true,
+          data: {
+            group_id: group.data.group_id,
+            status: group.data.status,
+            renders: renders.map((r, i) => ({
+              render_id: r.id,
+              camera: r.camera,
+              status: r.status,
+              frames_done: r.frames_done,
+              frames_total: r.frames_total,
+              ...(files[i]?.ok ? { frames: files[i].data.frames, next_after: files[i].data.next_after, video: files[i].data.video } : { frames: [] }),
+              ...(files[i] && !files[i].ok ? { error: files[i].data?.message || "Its files could not be listed. Ask with its render_id." } : {}),
+            })),
+          },
+        });
+      }
       const q = new URLSearchParams({ limit: String(args.limit || 20) });
       if (args.after != null) q.set("after", String(args.after));
       return reply(await api("GET", `/renders/${encodeURIComponent(args.render_id)}/files?${q}`));
     }
 
     case "cancel_render":
-      if (!args.render_id) return invalid("render_id is required.");
-      return reply(await api("POST", `/renders/${encodeURIComponent(args.render_id)}/cancel`));
+      if (!args.render_id === !args.group_id) return invalid(ONE_ID);
+      {
+        const result = await api("POST", `${renderPath(args)}/cancel`);
+        if (result.ok && args.group_id) result.data = groupSummary(result.data);
+        return reply(result);
+      }
 
     // ---- Provider tools
     case "list_my_nodes":
@@ -892,7 +960,7 @@ async function serveHTTP(port) {
 
   const httpServer = http.createServer(async (req, res) => {
     const path = (req.url || "/").split("?")[0].replace(/\/+$/, "") || "/";
-    if (path === "/health") return json(res, 200, { ok: true, version: "1.12.0" });
+    if (path === "/health") return json(res, 200, { ok: true, version: "1.13.0" });
     if (path !== "/mcp" && path !== "/") return json(res, 404, { error: "not_found" });
     if (req.method !== "POST") {
       // Stateless: no server-to-client stream and no session to end.

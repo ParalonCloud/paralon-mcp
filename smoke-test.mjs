@@ -71,6 +71,10 @@ if (renders.isError) {
     ["get_render", { render_id: none }, "not_found"],
     ["get_render_files", { render_id: none }, "not_found"],
     ["cancel_render", { render_id: none }, "not_found"],
+    ["get_render", { group_id: none }, "not_found"],
+    ["get_render_files", { group_id: none }, "not_found"],
+    ["cancel_render", { group_id: none }, "not_found"],
+    ["create_render", { upload_id: up.data.upload_id, use_credits: false, shots: [{ camera: "A" }, { camera: "B" }] }, "upload_incomplete"],
   ]) {
     const r = await call(tool, args);
     const good = r.isError && r.data.error === want;
