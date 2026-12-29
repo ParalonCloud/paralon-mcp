@@ -21,7 +21,8 @@ const server = http.createServer((req, res) => {
     if (req.method === "POST" && req.url === "/renders") {
       status = 201;
       out = JSON.parse(raw).shots ? group("queued") : render("r9", null, "queued", 0, 1);
-    } else if (req.url === `/renders/groups/${G}/cancel`) out = group("cancelled");
+    } else if (req.url.endsWith("/continue")) out = req.url.includes("groups") ? group("queued") : render("r1", "Front", "queued", 3, 5);
+    else if (req.url === `/renders/groups/${G}/cancel`) out = group("cancelled");
     else if (req.url === `/renders/groups/${G}`) out = group(++polls < 2 ? "running" : "partial");
     else if (req.url.startsWith("/renders/r1/files")) out = { frames: [{ frame: 1, name: "a.png", url: "u" }], next_after: 1, video: null };
     else (status = 404), (out = { error: "not_found", message: "no" });
@@ -78,6 +79,20 @@ assert.equal(r.data.renders[0].frames[0].name, "a.png");
 assert.equal(r.data.renders[0].next_after, 1);
 assert.deepEqual(r.data.renders[1].frames, []);
 
+// A test, what the rest comes to, and the rest.
+const rest = { frames: 4, minutes_low: 1, minutes_high: 2, credits_low: 0.1, credits_high: 0.2 };
+renders = [{ ...render("r1", "Front", "completed", 6, 6), can_continue: true, test_frames: [1, 2, 3, 5, 8, 10], rest, missing_files: { total: 1, files: [{ name: "wood.png", kind: "texture" }] } }];
+await call("create_render", { upload_id: "u", use_credits: true, frame_start: 1, frame_end: 10, test: true });
+assert.deepEqual(seen.at(-1).body, { upload_id: "u", use_credits: true, frame_start: 1, frame_end: 10, test: true });
+r = await call("get_render", { group_id: G });
+assert.deepEqual(r.data.renders[0].rest, rest);
+assert.equal(r.data.renders[0].missing_files.files[0].name, "wood.png");
+r = await call("continue_render", { group_id: G, use_credits: false });
+assert.deepEqual(seen.at(-1), { call: `POST /renders/groups/${G}/continue`, body: { use_credits: false } });
+assert.equal(r.data.status, "queued");
+r = await call("continue_render", { render_id: "r1", use_credits: true });
+assert.deepEqual(seen.at(-1), { call: "POST /renders/r1/continue", body: { use_credits: true } });
+
 r = await call("cancel_render", { group_id: G });
 assert.equal(r.data.status, "cancelled");
 
@@ -86,6 +101,8 @@ for (const [tool, args] of [
   ["get_render", { render_id: "r1", group_id: G }],
   ["get_render_files", {}],
   ["get_render_files", { group_id: G, after: 3 }],
+  ["continue_render", { use_credits: true }],
+  ["continue_render", { render_id: "r1" }],
   ["cancel_render", {}],
   ["cancel_render", { render_id: "r1", group_id: G }],
 ]) {

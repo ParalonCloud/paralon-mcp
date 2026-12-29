@@ -52,6 +52,7 @@ on the computer that holds the private key: `get_rental` returns the command.
 | `create_render` | Render one frame or an animation, with an MP4 if you want one, from one camera or up to 20 at once (`shots`). `use_credits: false` keeps it to the free minutes | free minutes, then **credits** if `use_credits: true` |
 | `get_render` | Progress, time left, what it used; with a `group_id`, every camera of a render of several; without an id, your newest renders | free |
 | `get_render_files` | Links to the MP4 and the frames, for an hour; of one render or of every camera | free |
+| `continue_render` | Render the missing frames: the rest after a test (`test: true`), or of an animation that stopped | free minutes, then **credits** if `use_credits: true` |
 | `cancel_render` | Stop one render or every camera; finished frames are kept | — |
 
 ### Your nodes, for GPU providers (key needs the `nodes` scope)
@@ -173,7 +174,7 @@ As a provider:
   agent is told to ask you before renting at the new price.
 - Pass `hours` so a rental auto-stops even if the agent forgets to.
 - `create_render` must say `use_credits`: with `false` a render never spends credits. There is no
-  limit per render with `true`: render one frame first to see what an animation will take.
+  limit per render with `true`: `test: true` renders 6 frames first and says about what the rest costs.
 - The key's `max_active_rentals` limit (set in the Console) caps concurrency regardless.
 - The node tools that change something (`add_node`, `set_node_available`, `set_node_price`,
   `update_node`, `reclaim_spot_node`, `set_node_access`) tell the agent to confirm with you first;
