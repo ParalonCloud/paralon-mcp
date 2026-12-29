@@ -30,7 +30,7 @@ console.log("TOOLS:", tools.map((t) => t.name).join(", "));
 // Without a key (CI): the server starts and lists its tools, and the tools a
 // release must carry are there. Nothing reaches the API.
 if (!key) {
-  const want = ["list_gpus", "create_rental", "get_rental", "update_rental", "destroy_rental", "create_render_upload", "create_render", "get_render", "get_render_files", "cancel_render", "list_my_nodes", "get_earnings"];
+  const want = ["list_gpus", "create_rental", "get_rental", "update_rental", "destroy_rental", "create_render_upload", "create_render", "get_render", "get_render_files", "continue_render", "cancel_render", "list_my_nodes", "get_earnings"];
   const missing = want.filter((n) => !tools.some((t) => t.name === n));
   const rent = tools.find((t) => t.name === "create_rental");
   const unannotated = tools.filter((t) => !t.annotations?.title || typeof t.annotations.readOnlyHint !== "boolean").map((t) => t.name);
@@ -71,6 +71,9 @@ if (renders.isError) {
     ["get_render", { render_id: none }, "not_found"],
     ["get_render_files", { render_id: none }, "not_found"],
     ["cancel_render", { render_id: none }, "not_found"],
+    ["continue_render", { render_id: none }, "invalid_request"],
+    ["continue_render", { render_id: none, use_credits: false }, "not_found"],
+    ["continue_render", { group_id: none, use_credits: false }, "not_found"],
     ["get_render", { group_id: none }, "not_found"],
     ["get_render_files", { group_id: none }, "not_found"],
     ["cancel_render", { group_id: none }, "not_found"],
