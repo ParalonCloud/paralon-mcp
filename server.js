@@ -304,13 +304,13 @@ const TOOLS = [
   {
     name: "create_render_upload",
     description:
-      "Opens an upload for a Blender scene (.blend, up to 20 GB) and returns its upload_id and the addresses the file is sent to, straight to storage: for each part its offset and size in bytes and a url that takes an HTTP PUT for 6 hours, up to 20 parts of 64 MB at a time. The file itself does not pass through this tool. With the upload_id of an open upload it returns the parts that have not arrived yet, for a file of more than 20 parts or an upload that was cut. Also returns what the account can render with: free_minutes_left, credits_available in USD, price_per_4090_hour, and the Blender versions. An upload is deleted a day after its last render. No cost.",
+      "Opens an upload for a Blender scene, up to 20 GB, and returns its upload_id and the addresses the file is sent to, straight to storage: for each part its offset and size in bytes and a url that takes an HTTP PUT for 6 hours, up to 20 parts of 64 MB at a time. The file itself does not pass through this tool. With the upload_id of an open upload it returns the parts that have not arrived yet, for a file of more than 20 parts or an upload that was cut. Also returns what the account can render with: free_minutes_left, credits_available in USD, price_per_4090_hour, and the Blender versions. An upload is deleted a day after its last render. No cost. The file is a .blend with its textures packed, or a .zip of the project's folder when the scene uses files that a .blend cannot hold: baked simulation caches (the blendcache folder beside the .blend, fluid caches), Alembic, USD, VDB, image sequences, linked .blend files. Called again with the upload_id once every part has arrived, it closes the upload and, for a ZIP, returns scenes (the .blend files in it, each with its project_file) and project_file (the one rendered by default, null when one has to be chosen).",
     inputSchema: {
       type: "object",
       properties: {
-        file_name: { type: "string", description: "The scene's file name, e.g. 'scene.blend'. For a new upload." },
+        file_name: { type: "string", description: "The file's name, ending in .blend or .zip, e.g. 'scene.blend'. For a new upload." },
         file_size: { type: "integer", minimum: 1, description: "The exact size of the file in bytes. For a new upload." },
-        upload_id: { type: "string", description: "An open upload, to get the parts still missing. Without file_name and file_size." },
+        upload_id: { type: "string", description: "An open upload, to get the parts still missing, or the scenes of a ZIP once all have arrived. Without file_name and file_size." },
       },
       additionalProperties: false,
     },
@@ -333,6 +333,7 @@ const TOOLS = [
           description: "Several cameras of the scene in one render, one entry each. An entry has its own settings, and what it leaves out is taken from the settings beside shots, then from the file.",
           items: { type: "object", properties: RENDER_SETTINGS, additionalProperties: false },
         },
+        project_file: { type: "string", description: "For a ZIP: the .blend of it to render, with its folders, exactly as in scenes of create_render_upload. Default: the only one, or the only one nearest the top of the folders." },
         blender_version: { type: "string", description: "One of the offered versions, e.g. '4.5'. Default: chosen from the file." },
       },
       required: ["upload_id", "use_credits"],
@@ -604,7 +605,7 @@ for (const t of TOOLS) {
 
 function createServer() {
 const server = new Server(
-  { name: "paraloncloud", version: "1.14.0" },
+  { name: "paraloncloud", version: "1.15.0" },
   { capabilities: { tools: {} } }
 );
 
@@ -738,10 +739,16 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         return invalid("Send upload_id alone to go on with an upload, or file_name and file_size for a new one.");
       }
       const path = "/renders/uploads";
-      const up = fresh
+      let up = fresh
         ? await api("POST", path, { body: { file_name: args.file_name, file_size: args.file_size } })
         : await api("GET", `${path}/${encodeURIComponent(args.upload_id)}`);
       if (!up.ok) return reply(up);
+      // All of it is there: closed, which reads what a ZIP holds.
+      if (!fresh && up.data.status === "uploading" && (up.data.done || []).length === up.data.parts) {
+        const closed = await api("POST", `${path}/${encodeURIComponent(args.upload_id)}/complete`);
+        if (!closed.ok) return reply(closed);
+        up = { ok: true, data: { ...up.data, ...closed.data } };
+      }
       const { id, status, file_size, part_size, parts, done = [] } = up.data;
       const arrived = new Set(done);
       const missing = [];
@@ -765,6 +772,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             parts_total: parts,
             parts_missing: missing.length,
             send,
+            ...(up.data.scenes ? { scenes: up.data.scenes, project_file: up.data.project_file } : {}),
             account: options.ok
               ? { free_minutes_left: o.free_minutes_left, credits_available: o.credits_available, price_per_4090_hour: o.price_per_4090_hour }
               : null,
@@ -773,7 +781,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           },
         },
         !missing.length
-          ? "Every part has arrived: the scene can be rendered."
+          ? up.data.scenes && !up.data.project_file
+            ? "Every part has arrived. The ZIP has more than one scene: ask the user which one if it is not clear, and send its project_file to create_render."
+            : "Every part has arrived: the scene can be rendered."
           : parts === 1
           ? 'One part, the whole file: an HTTP PUT of the file to send[0].url, without an Authorization header (curl -T "<file>" "<url>"). Once it answers 200, the scene can be rendered.'
           : `The file is ${parts} parts. Each entry of send is an HTTP PUT of the size bytes that start at offset, without an Authorization header.${missing.length > send.length ? ` ${missing.length - send.length} more parts come after these, from this tool with the upload_id.` : ""} Once each has answered 200, the scene can be rendered.`
@@ -991,7 +1001,7 @@ async function serveHTTP(port) {
 
   const httpServer = http.createServer(async (req, res) => {
     const path = (req.url || "/").split("?")[0].replace(/\/+$/, "") || "/";
-    if (path === "/health") return json(res, 200, { ok: true, version: "1.14.0" });
+    if (path === "/health") return json(res, 200, { ok: true, version: "1.15.0" });
     if (path !== "/mcp" && path !== "/") return json(res, 404, { error: "not_found" });
     if (req.method !== "POST") {
       // Stateless: no server-to-client stream and no session to end.

@@ -1,6 +1,6 @@
 {
   "name": "@paraloncloud/mcp",
-  "version": "1.14.0",
+  "version": "1.15.0",
   "mcpName": "io.github.ParalonCloud/paralon-mcp",
   "description": "ParalonCloud MCP server: rent GPUs, render Blender scenes, and as a GPU provider manage your own nodes, prices and earnings, from an AI agent.",
   "license": "MIT",
