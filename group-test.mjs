@@ -25,6 +25,9 @@ const server = http.createServer((req, res) => {
     else if (req.url === `/renders/groups/${G}/cancel`) out = group("cancelled");
     else if (req.url === `/renders/groups/${G}`) out = group(++polls < 2 ? "running" : "partial");
     else if (req.url.startsWith("/renders/r1/files")) out = { frames: [{ frame: 1, name: "a.png", url: "u" }], next_after: 1, video: null };
+    else if (req.url === "/renders/uploads/zip") out = { id: "zip", status: "uploading", file_size: 9, part_size: 9, parts: 1, done: [1] };
+    else if (req.url === "/renders/uploads/zip/complete") out = { id: "zip", status: "ready", blender_version: null, project_file: null, scenes: [{ project_file: "f/a.blend", blender_version: "4.5" }, { project_file: "f/b.blend", blender_version: "4.5" }] };
+    else if (req.url === "/renders/options") out = { blender_versions: [] };
     else (status = 404), (out = { error: "not_found", message: "no" });
     res.writeHead(status, { "Content-Type": "application/json" });
     res.end(JSON.stringify(out));
@@ -43,6 +46,17 @@ const call = async (name, args) => {
   const r = await client.callTool({ name, arguments: args });
   return { data: JSON.parse(r.content[0].text), isError: r.isError === true };
 };
+
+// A ZIP whose parts have arrived: closed, and its scenes listed.
+{
+  const z = await call("create_render_upload", { upload_id: "zip" });
+  assert.equal(z.data.status, "ready");
+  assert.equal(z.data.project_file, null);
+  assert.deepEqual(z.data.scenes.map((x) => x.project_file), ["f/a.blend", "f/b.blend"]);
+  assert.match(JSON.stringify(z.data), /more than one scene/);
+  await call("create_render", { upload_id: "zip", use_credits: false, project_file: "f/b.blend" });
+  assert.deepEqual(seen.at(-1).body, { upload_id: "zip", use_credits: false, project_file: "f/b.blend" });
+}
 
 // What is sent: video as the API takes it, for the whole and for each camera.
 let r = await call("create_render", {
