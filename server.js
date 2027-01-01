@@ -318,12 +318,13 @@ const TOOLS = [
   {
     name: "create_render",
     description:
-      "Starts a render of an uploaded Blender scene on NVIDIA RTX GPUs: one frame, or an animation (frame_start and frame_end) with an optional MP4, from the file's own camera, from one named in camera, or from up to 20 of them with shots. The account's free render minutes are used first. With use_credits true, its credits pay for the rest, by the time each finished frame took, and there is no spending limit per render other than the balance; with false, nothing is ever charged and the render stops when the free minutes end. Settings left out are read from the file. Returns the render's id at once; it renders in the background. With shots it returns a group_id and one render per camera: on free minutes they go one after another, on credits at the same time, and the price is the same as one by one. With test true, an animation of 10 frames or more renders only 6 of its frames, at final quality, and stops: the way to see how it looks and about what the rest costs before paying for all of it. One upload can be rendered several times.",
+      "Starts a render of an uploaded Blender scene on NVIDIA RTX GPUs: one frame, or an animation (frame_start and frame_end) with an optional MP4, from the file's own camera, from one named in camera, or from up to 20 of them with shots. The account's free render minutes are used first. With use_credits true, its credits pay for the rest, by the time each finished frame took, up to max_credits when it is sent, otherwise up to the balance; with false, nothing is ever charged and the render stops when the free minutes end. Settings left out are read from the file. Returns the render's id at once; it renders in the background. With shots it returns a group_id and one render per camera: on free minutes they go one after another, on credits at the same time, and the price is the same as one by one. With test true, an animation of 10 frames or more renders only 6 of its frames, at final quality, and stops: the way to see how it looks and about what the rest costs before paying for all of it. One upload can be rendered several times.",
     inputSchema: {
       type: "object",
       properties: {
         upload_id: { type: "string", description: "The upload_id of a scene whose parts have all been sent." },
         use_credits: { type: "boolean", description: "true: free minutes first, then the account's credits. false: free minutes only." },
+        max_credits: { type: "number", minimum: 0.01, maximum: 100000, description: "The most the whole render may take from the credits, in USD; free minutes do not count. Only with use_credits true. An animation ends at the last whole frame it covers and can be continued with a higher one; a frame that costs more is stopped and not charged." },
         test: { type: "boolean", description: "true: only 6 frames across the animation, at final quality. Once they are done, get_render has rest (what the others come to), and continue_render renders them in the same render; the 6 are not paid again. Needs frame_start and frame_end, 10 frames or more. With shots, for every animation among them." },
         ...RENDER_SETTINGS,
         shots: {
@@ -343,7 +344,7 @@ const TOOLS = [
   {
     name: "get_render",
     description:
-      "One render: status (queued, starting, running, completed, failed, cancelled), frames_done of frames_total, eta_seconds, the settings it uses, free_minutes_used, credits_used and credits_estimate in USD, error, and url (its page on paraloncloud.com). While it is under way this waits up to about 24 seconds and returns as soon as it ends. frame_end before frame_end_asked means the minutes or credits ended first; can_continue says whether continue_render can still render the missing frames. test_frames is set while the render is a test (only those frames), and rest is then about what the others come to: frames, minutes_low to minutes_high of compute time, credits_low to credits_high in USD. missing_files names textures and linked files the scene uses that are not in the .blend, which look wrong or are absent in the picture until it is packed and uploaded again. With group_id: a render of several cameras, with the status of the whole (also partial: some frames are missing), its totals, and the id, camera, status and progress of each. Without either: the account's newest 20 renders. Read-only.",
+      "One render: status (queued, starting, running, completed, failed, cancelled), frames_done of frames_total, eta_seconds, the settings it uses, free_minutes_used, credits_used and credits_estimate in USD, error, and url (its page on paraloncloud.com). While it is under way this waits up to about 24 seconds and returns as soon as it ends. frame_end before frame_end_asked means the minutes, the credits or max_credits ended first; queue_position is its place while it waits for a free GPU; can_continue says whether continue_render can still render the missing frames. test_frames is set while the render is a test (only those frames), and rest is then about what the others come to: frames, minutes_low to minutes_high of compute time, credits_low to credits_high in USD. missing_files names textures and linked files the scene uses that are not in the .blend, which look wrong or are absent in the picture until it is packed and uploaded again. With group_id: a render of several cameras, with the status of the whole (also partial: some frames are missing), its totals, and the id, camera, status and progress of each. Without either: the account's newest 20 renders. Read-only.",
     inputSchema: {
       type: "object",
       properties: {
@@ -371,13 +372,14 @@ const TOOLS = [
   {
     name: "continue_render",
     description:
-      "Renders the missing frames of an animation whose can_continue is true, in the same render: the rest after a test, or after it stopped because the minutes or credits ended, was cancelled, or failed. The finished frames are kept and not paid again, and the MP4 is made with all of them. The free render minutes are used first; with use_credits true the account's credits pay for the rest, with no spending limit other than the balance; with false nothing is ever charged. With group_id: every camera of a render of several that lacks frames. Possible for 7 days after it stopped.",
+      "Renders the missing frames of an animation whose can_continue is true, in the same render: the rest after a test, or after it stopped because the minutes or credits ended, was cancelled, or failed. The finished frames are kept and not paid again, and the MP4 is made with all of them. The free render minutes are used first; with use_credits true the account's credits pay for the rest, up to max_credits, otherwise up to the balance; with false nothing is ever charged. With group_id: every camera of a render of several that lacks frames. Possible for 7 days after it stopped.",
     inputSchema: {
       type: "object",
       properties: {
         render_id: { type: "string", description: "One render, or one camera of a group." },
         group_id: { type: "string", description: "Every camera of a render of several." },
         use_credits: { type: "boolean", description: "true: free minutes first, then the account's credits. false: free minutes only." },
+        max_credits: { type: "number", minimum: 0.01, maximum: 100000, description: "The most the whole render may take from the credits, in USD, with what it has already used (credits_used): not the amount to add. Default: the limit it has, if any." },
       },
       required: ["use_credits"],
       additionalProperties: false,
@@ -605,7 +607,7 @@ for (const t of TOOLS) {
 
 function createServer() {
 const server = new Server(
-  { name: "paraloncloud", version: "1.15.0" },
+  { name: "paraloncloud", version: "1.16.0" },
   { capabilities: { tools: {} } }
 );
 
@@ -869,7 +871,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       if (typeof args.use_credits !== "boolean") {
         return invalid("use_credits is required: true (free minutes, then the account's credits) or false (free minutes only).");
       }
-      const result = await api("POST", `${renderPath(args)}/continue`, { body: { use_credits: args.use_credits } });
+      const result = await api("POST", `${renderPath(args)}/continue`, { body: { use_credits: args.use_credits, max_credits: args.max_credits } });
       if (result.ok && args.group_id) result.data = groupSummary(result.data);
       if (!result.ok && result.data?.error === "free_minutes_used") {
         result.data.message = "The account's free render minutes are used, and use_credits is false. Nothing was started or charged.";
@@ -1001,7 +1003,7 @@ async function serveHTTP(port) {
 
   const httpServer = http.createServer(async (req, res) => {
     const path = (req.url || "/").split("?")[0].replace(/\/+$/, "") || "/";
-    if (path === "/health") return json(res, 200, { ok: true, version: "1.15.0" });
+    if (path === "/health") return json(res, 200, { ok: true, version: "1.16.0" });
     if (path !== "/mcp" && path !== "/") return json(res, 404, { error: "not_found" });
     if (req.method !== "POST") {
       // Stateless: no server-to-client stream and no session to end.

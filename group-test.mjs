@@ -104,6 +104,10 @@ assert.equal(r.data.renders[0].missing_files.files[0].name, "wood.png");
 r = await call("continue_render", { group_id: G, use_credits: false });
 assert.deepEqual(seen.at(-1), { call: `POST /renders/groups/${G}/continue`, body: { use_credits: false } });
 assert.equal(r.data.status, "queued");
+await call("create_render", { upload_id: "u", use_credits: true, max_credits: 1.5, frame: 1 });
+assert.deepEqual(seen.at(-1).body, { upload_id: "u", use_credits: true, max_credits: 1.5, frame: 1 });
+await call("continue_render", { render_id: "r1", use_credits: true, max_credits: 3 });
+assert.deepEqual(seen.at(-1).body, { use_credits: true, max_credits: 3 });
 r = await call("continue_render", { render_id: "r1", use_credits: true });
 assert.deepEqual(seen.at(-1), { call: "POST /renders/r1/continue", body: { use_credits: true } });
 

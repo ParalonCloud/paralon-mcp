@@ -49,7 +49,7 @@ on the computer that holds the private key: `get_rental` returns the command.
 | Tool | What it does | Cost |
 | --- | --- | --- |
 | `create_render_upload` | Open an upload for a `.blend`, or a `.zip` of the whole project with its caches and linked files (up to 20 GB): the addresses the file is sent to, straight to storage, plus your free minutes, credits and the price | free |
-| `create_render` | Render one frame or an animation, with an MP4 if you want one, from one camera or up to 20 at once (`shots`). `project_file` picks the scene of a ZIP. `use_credits: false` keeps it to the free minutes | free minutes, then **credits** if `use_credits: true` |
+| `create_render` | Render one frame or an animation, with an MP4 if you want one, from one camera or up to 20 at once (`shots`). `project_file` picks the scene of a ZIP. `use_credits: false` keeps it to the free minutes, `max_credits` sets the most it may cost | free minutes, then **credits** if `use_credits: true` |
 | `get_render` | Progress, time left, what it used; with a `group_id`, every camera of a render of several; without an id, your newest renders | free |
 | `get_render_files` | Links to the MP4 and the frames, for an hour; of one render or of every camera | free |
 | `continue_render` | Render the missing frames: the rest after a test (`test: true`), or of an animation that stopped | free minutes, then **credits** if `use_credits: true` |
@@ -177,8 +177,8 @@ As a provider:
   node costs more when the rental starts, nothing is started or charged (`price_changed`), and the
   agent is told to ask you before renting at the new price.
 - Pass `hours` so a rental auto-stops even if the agent forgets to.
-- `create_render` must say `use_credits`: with `false` a render never spends credits. There is no
-  limit per render with `true`: `test: true` renders 6 frames first and says about what the rest costs.
+- `create_render` must say `use_credits`: with `false` a render never spends credits. With
+  `true`, `max_credits` is the most the whole render may take; `test: true` renders 6 frames first and says about what the rest costs.
 - The key's `max_active_rentals` limit (set in the Console) caps concurrency regardless.
 - The node tools that change something (`add_node`, `set_node_available`, `set_node_price`,
   `update_node`, `reclaim_spot_node`, `set_node_access`) tell the agent to confirm with you first;
