@@ -15,9 +15,10 @@ Desktop, Cursor, or any MCP client
 
 using natural language.
 
-> One key for everything: the same `prlc_` key powers ParalonCloud's
-> [OpenAI-compatible inference API](https://paraloncloud.com/docs/inference-api). Build an
-> agent that calls a model **and** rents the GPU to run the heavy job.
+> The same kind of `prlc_` key also works with ParalonCloud's
+> [OpenAI-compatible inference API](https://paraloncloud.com/docs/inference-api), so an agent
+> can call a model **and** rent the GPU to run the heavy job. Give your agent a key of its own,
+> with only the permissions it needs.
 
 > Formerly `@paraloncloud/mcp-rentals`. That package is deprecated: switch your config to `@paraloncloud/mcp`.
 
